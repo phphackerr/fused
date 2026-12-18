@@ -13,7 +13,7 @@ Use a recent stable Rust toolchain with Cargo and a desktop session with a wgpu 
 | `cargo run -p fused-reader` | Resize the window, scroll through the article, and expand the harbour note. |
 | `cargo run -p fused-counter` | Click Increment and watch the derived value change. |
 | `cargo run -p fused-tasks` | Toggle a task, reverse the list, then remove another task. The checked state follows the task ID. |
-| `cargo run -p fused-todo` | Type a task and press Enter, then use Tab and Space to remove it without the mouse. |
+| `cargo run -p fused-todo` | Type a task and press Enter, then use Tab and Space to check it off or remove it without the mouse. |
 | `cargo run -p fused-slot` | Hide and reopen a panel containing parent-supplied content. |
 | `cargo run -p fused --example native` | Compare the counter with its plain Rust implementation. |
 

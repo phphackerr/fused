@@ -59,6 +59,22 @@ impl Editor {
         driver.move_to_text_end();
     }
 
+    /// Anchor and caret as byte offsets.
+    pub fn selection_range(&self) -> (usize, usize) {
+        let selection = self.0.raw_selection();
+        (selection.anchor().index(), selection.focus().index())
+    }
+
+    /// Replace the content and select a range given as anchor and caret.
+    pub fn restore(&mut self, fonts: &mut Typesetter, text: &str, (anchor, caret): (usize, usize)) {
+        self.set_text(fonts, text);
+        let mut driver = self.driver(fonts);
+        driver.move_to_byte(anchor);
+        if anchor != caret {
+            driver.extend_selection_to_byte(caret);
+        }
+    }
+
     pub fn edit(&mut self, fonts: &mut Typesetter, edit: Edit) {
         let mut d = self.driver(fonts);
         d.refresh_layout();

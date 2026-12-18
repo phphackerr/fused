@@ -1,5 +1,6 @@
 //! Single-line editable text bound to a string signal.
-use super::{Canvas, Content, Element, Length, Rc, Rect, RefCell, Subscription};
+use super::history::{History, Kind, Snapshot};
+use super::{Canvas, Content, DisabledStyle, Element, Length, Rc, Rect, RefCell, Subscription};
 use fused_reactive::Signal;
 use fused_renderer::{Edit, Editor, Motion, Text, TextFace, Typesetter};
 
@@ -31,7 +32,7 @@ impl Default for InputStyle {
 const WIDTH: f32 = 200.;
 const SELECTION: u32 = 0x3b82f6;
 
-type Request = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+pub(super) type Request = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 pub(super) struct Field {
     editor: Editor,
@@ -45,6 +46,7 @@ pub(super) struct Field {
     color: u32,
     line: f32,
     scroll: f32,
+    history: History,
     pub submit: Option<Box<dyn FnMut()>>,
     request: Request,
     _watch: Subscription,
@@ -97,6 +99,7 @@ impl Field {
             color,
             line: 0.,
             scroll: 0.,
+            history: History::default(),
             submit: None,
             request,
             _watch: watch,
@@ -139,22 +142,76 @@ impl Field {
         let Some(value) = value else { return false };
         self.editor.set_text(fonts, &single_line(&value));
         self.synced = Some(value);
+        // Old steps describe text that the application has replaced.
+        self.history = History::default();
         true
     }
 
     pub fn edit(&mut self, fonts: &mut Typesetter, edit: Edit, width: f32) {
         self.sync(fonts);
-        let before = self.editor.text();
+        let before = self.snapshot();
+        let kind = match edit {
+            Edit::Insert(text) => {
+                let mut chars = text.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) if c.is_whitespace() => Kind::Space,
+                    (Some(_), None) => Kind::Word,
+                    _ => Kind::Single,
+                }
+            }
+            Edit::Backspace { .. } | Edit::Delete { .. } => {
+                if before.selection.0 == before.selection.1 {
+                    Kind::Erase
+                } else {
+                    Kind::Single
+                }
+            }
+            Edit::Compose(..) | Edit::ClearCompose => Kind::Compose,
+            _ => {
+                self.history.close();
+                Kind::Single
+            }
+        };
         match edit {
             Edit::Insert(text) => self.editor.edit(fonts, Edit::Insert(&single_line(text))),
             _ => self.editor.edit(fonts, edit),
         }
         self.follow(width);
         let text = self.editor.text();
-        if text != before {
-            self.synced = Some(text.clone());
-            self.value.set(text);
+        if text != before.text {
+            self.history.record(before, kind);
+            self.write(text);
         }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.editor.text(),
+            selection: self.editor.selection_range(),
+        }
+    }
+
+    fn write(&mut self, text: String) {
+        self.synced = Some(text.clone());
+        self.value.set(text);
+    }
+
+    /// Step back, or forward again with `redo`. Returns false at the end.
+    pub fn undo(&mut self, fonts: &mut Typesetter, redo: bool, width: f32) -> bool {
+        self.sync(fonts);
+        let now = self.snapshot();
+        let step = if redo {
+            self.history.redo(now)
+        } else {
+            self.history.undo(now)
+        };
+        let Some(Snapshot { text, selection }) = step else {
+            return false;
+        };
+        self.editor.restore(fonts, &text, selection);
+        self.follow(width);
+        self.write(text);
+        true
     }
 
     /// Keep the caret inside the visible part of a long line.
@@ -191,9 +248,19 @@ impl Field {
     }
 
     /// `outline` is set while focused.
-    pub fn draw(&self, canvas: &mut Canvas, bounds: Rect, outline: Option<u32>, caret: bool) {
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        bounds: Rect,
+        outline: Option<u32>,
+        caret: bool,
+        disabled: Option<&DisabledStyle>,
+    ) {
         let s = &self.style;
-        let background = if outline.is_some() {
+        let text = disabled.and_then(|d| d.color).unwrap_or(self.color);
+        let background = if let Some(color) = disabled.and_then(|d| d.background) {
+            color
+        } else if outline.is_some() {
             s.focus
         } else {
             s.background
@@ -229,9 +296,9 @@ impl Field {
                 }
             }
             if !self.editor.is_empty() {
-                canvas.draw_editor(&self.editor, x, y, self.color);
+                canvas.draw_editor(&self.editor, x, y, text);
             } else if let Some(hint) = &self.hint {
-                canvas.draw_text(hint, x, y, mix(background, self.color, 0.55));
+                canvas.draw_text(hint, x, y, mix(background, text, 0.55));
             }
             if caret
                 && outline.is_some()

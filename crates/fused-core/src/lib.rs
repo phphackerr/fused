@@ -18,4 +18,4 @@ pub use task::{Task, spawn};
 pub use window::{Application, Cursor, WindowError, run};
 mod tree;
 pub use fused_renderer::TextFace;
-pub use tree::{ButtonStyle, Element, InputStyle, NodeId, Ui};
+pub use tree::{ButtonStyle, CheckboxStyle, DisabledStyle, Element, InputStyle, NodeId, Ui};

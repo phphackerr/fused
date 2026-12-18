@@ -119,6 +119,92 @@ impl Generator<'_> {
         ))
     }
 
+    pub(super) fn checkbox(&mut self, node: &Node, style: &Style) -> Result<TokenStream> {
+        let at = node.offset;
+        let (raw, bind) = node.checked.unwrap_or_default();
+        let checked = self.condition(raw)?;
+        let action = match node.change {
+            Some(name) => {
+                let action = self
+                    .action(name)?
+                    .ok_or_else(|| Error::at(at, "onchange={handler} needs a declared function"))?;
+                // The handler can take the new value or ignore it.
+                let argument =
+                    (self.bindings.handlers.get(name) == Some(&true)).then(|| quote!(__fused_on));
+                Some((
+                    quote!(let __fused_change = #action;),
+                    quote!(__fused_change(#argument);),
+                ))
+            }
+            None => None,
+        };
+        let (setup, call) = action.unwrap_or_default();
+        let change = if bind {
+            if self.bindings.fields.get(raw) != Some(&true) {
+                return Err(Error::at(
+                    at,
+                    "bind:checked requires a bool declared with state() or binding()",
+                ));
+            }
+            let signal: Ident = self.parse(raw)?;
+            quote!({ let #signal = #signal.clone(); #setup move |__fused_on: bool| { #signal.set(__fused_on); #call } })
+        } else {
+            quote!({ #setup move |__fused_on: bool| { let _ = __fused_on; #call } })
+        };
+        let Some((border_width, border)) = style.border.input(style.color) else {
+            return Err(Error::at(
+                at,
+                "an input needs the same border on every side",
+            ));
+        };
+        let background = style.background.unwrap_or(0xffffff);
+        let hover = style.hover.unwrap_or(background);
+        let accent = style.accent.unwrap_or(0x3b82f6);
+        let radius = style.radius.unwrap_or(4.);
+        let outline = style.outline.map(|color| quote!(.outline(#color)));
+        // Dimensions keep their natural size unless CSS sets them.
+        let (width, height) = (dimension(style.width), dimension(style.height));
+        Ok(quote!(
+            ::fused::prelude::Element::checkbox(
+                #checked,
+                ::fused::prelude::CheckboxStyle {
+                    background: #background, hover: #hover, accent: #accent,
+                    border: #border, border_width: #border_width, radius: #radius,
+                },
+                #change,
+            ).dimensions(#width, #height) #outline
+        ))
+    }
+
+    /// A closure that reads a boolean expression.
+    fn condition(&self, raw: &str) -> Result<TokenStream> {
+        let mut expr: Expr = self.parse(raw)?;
+        let mut reads = Reads::new(&self.bindings);
+        reads.visit_expr_mut(&mut expr);
+        let captures = reads.capture();
+        Ok(quote!({#captures move || #expr}))
+    }
+
+    pub(super) fn disabled(&self, raw: &str, style: &Style) -> Result<TokenStream> {
+        let condition = self.condition(raw)?;
+        if !style.disabled.any() {
+            return Ok(quote!(.disabled(#condition)));
+        }
+        // Explicit colors replace the default fading.
+        let opacity = style.disabled.opacity.unwrap_or(1.);
+        let option = |color: Option<u32>| match color {
+            Some(color) => quote!(::core::option::Option::Some(#color)),
+            None => quote!(::core::option::Option::None),
+        };
+        let background = option(style.disabled.background);
+        let color = option(style.disabled.color);
+        Ok(quote!(
+            .disabled(#condition).disabled_style(::fused::prelude::DisabledStyle {
+                opacity: #opacity, background: #background, color: #color,
+            })
+        ))
+    }
+
     pub(super) fn component(&mut self, node: &Node, parent: Style) -> Result<TokenStream> {
         let component = format_ident!("__Fused{}", node.tag);
         let mut fields = vec![];

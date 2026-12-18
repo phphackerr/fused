@@ -1,7 +1,13 @@
 <script>
     let title: String = prop();
     let item_id: u32 = prop();
+    let done: bool = prop();
+    let ontoggle: u32 = event();
     let onremove: u32 = event();
+
+    fn toggle() {
+        ontoggle(item_id);
+    }
 
     fn remove() {
         onremove(item_id);
@@ -9,13 +15,16 @@
 </script>
 
 <div>
+    <input type="checkbox" checked={done} onchange={toggle} />
     <p>{title}</p>
     <button onclick={remove}>Remove</button>
 </div>
 
 <style>
     div { flex-direction: row; gap: 8px; padding: 8px; width: 364px; background: white; border-radius: 8px; color: #1d2330; }
-    p { width: 252px; }
+    input { accent-color: #3056d3; border: 1px solid #c6cbd6; }
+    input:focus { outline-color: #3056d3; }
+    p { width: 226px; }
     button { width: 84px; height: 32px; font-size: 14px; background: #e9ebf0; color: #3c4456; border-radius: 6px; }
     button:hover { background: #dde0e8; }
 </style>

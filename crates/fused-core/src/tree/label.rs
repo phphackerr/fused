@@ -62,13 +62,13 @@ impl Label {
         }
         (text.width().ceil(), text.height().ceil())
     }
-    pub fn draw(&self, canvas: &mut Canvas, area: Rect) {
+    pub fn draw(&self, canvas: &mut Canvas, area: Rect, color: Option<u32>) {
         if let Some(text) = &self.shaped {
             canvas.draw_text(
                 text,
                 area.x,
                 area.y + ((area.height - text.height()) / 2.).max(0.),
-                self.color,
+                color.unwrap_or(self.color),
             );
         }
     }

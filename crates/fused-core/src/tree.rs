@@ -11,6 +11,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod control;
+use control::{Check, Flag};
+pub use control::{CheckboxStyle, DisabledStyle};
 mod dynamic;
 mod field;
 use field::Field;
@@ -18,6 +21,7 @@ pub use field::InputStyle;
 mod focus;
 use focus::{Focus, Paint};
 mod geometry;
+mod history;
 mod scroll;
 use scroll::Scroll;
 mod label;
@@ -73,6 +77,7 @@ enum Content {
         _subscription: Option<Subscription>,
     },
     Input(Box<Field>),
+    Check(Check),
     Custom(Painter),
 }
 
@@ -105,6 +110,8 @@ pub struct Element {
     outline_box: Option<(f32, u32)>,
     content: Content,
     button: Option<Button>,
+    disabled: Option<Flag>,
+    disabled_style: DisabledStyle,
 }
 
 impl Element {
@@ -140,6 +147,8 @@ impl Element {
             outline_box: None,
             content,
             button: None,
+            disabled: None,
+            disabled_style: DisabledStyle::default(),
         }
     }
 
@@ -504,8 +513,13 @@ impl Element {
         {
             label.borrow_mut().request = Some(request.clone());
         }
-        if let Content::Input(field) = &self.content {
-            field.connect(request);
+        match &self.content {
+            Content::Input(field) => field.connect(request),
+            Content::Check(check) => check.on.connect(request),
+            _ => {}
+        }
+        if let Some(disabled) = &self.disabled {
+            disabled.connect(request);
         }
         for child in self.children() {
             child.connect(request);
@@ -516,6 +530,25 @@ impl Element {
         if self.hidden() {
             return;
         }
+        if self.is_disabled() && self.disabled_style.opacity < 1. {
+            // Leave room for borders and outlines outside the bounds.
+            let margin = self.outline_box.map_or(0., |(width, _)| width) + 1.;
+            let r = self.bounds;
+            let area = Rect {
+                x: r.x - margin,
+                y: r.y - margin,
+                width: r.width + margin * 2.,
+                height: r.height + margin * 2.,
+            };
+            canvas.faded(area, self.disabled_style.opacity, |canvas| {
+                self.draw_visible(canvas, state)
+            });
+        } else {
+            self.draw_visible(canvas, state)
+        }
+    }
+
+    fn draw_visible(&self, canvas: &mut Canvas, state: &Paint) {
         if self.scroll.clips() || matches!(self.content, Content::Label { .. }) {
             canvas.clipped(self.bounds, self.radius, |canvas| {
                 self.paint_content(canvas, state);
@@ -538,6 +571,7 @@ impl Element {
         if let Some(button) = &self.button
             && state.ring
             && state.focus == Some(self.id)
+            && !self.is_disabled()
         {
             let r = self.bounds;
             let ring = Rect {
@@ -551,11 +585,16 @@ impl Element {
     }
 
     fn paint_content(&self, canvas: &mut Canvas, state: &Paint) {
+        let look = self.is_disabled().then_some(&self.disabled_style);
         if let Some(background) = self.background {
             canvas.rounded_rect(self.bounds, self.radius, background);
         }
         if let Some(button) = &self.button {
-            canvas.rounded_rect(self.bounds, button.style.radius, button.color(self.bounds));
+            let color = match look {
+                Some(look) => look.background.unwrap_or(button.style.normal),
+                None => button.color(self.bounds),
+            };
+            canvas.rounded_rect(self.bounds, button.style.radius, color);
         }
         self.paint_borders(canvas);
         match &self.content {
@@ -572,17 +611,21 @@ impl Element {
                     width: self.bounds.width - left - right,
                     height: self.bounds.height - top - bottom,
                 };
-                label.borrow().draw(canvas, area)
+                label
+                    .borrow()
+                    .draw(canvas, area, look.and_then(|look| look.color))
             }
             Content::Input(field) => {
-                let focused = state.focus == Some(self.id);
+                let focused = look.is_none() && state.focus == Some(self.id);
                 field.draw(
                     canvas,
                     self.bounds,
                     focused.then_some(self.outline),
                     state.caret,
+                    look,
                 )
             }
+            Content::Check(check) => check.draw(canvas, self.bounds),
             Content::Custom(paint) => paint(canvas, self.bounds),
         }
     }
@@ -640,7 +683,16 @@ impl Element {
             }
             _ => event,
         };
+        let disabled = self.is_disabled();
         if let Some(button) = &mut self.button {
+            if disabled {
+                button.state.disarm();
+                // Keep tracking the pointer for when the button is enabled.
+                if !matches!(event, PointerEvent::Press) {
+                    button.state.update(event, self.bounds);
+                }
+                return false;
+            }
             let before = button.color(self.bounds);
             if button.state.update(event, self.bounds) {
                 fused_reactive::batch(&mut button.action);
@@ -715,6 +767,7 @@ impl Application for Ui {
     }
     fn prepare(&mut self) -> Result<(), WindowError> {
         crate::task::drain();
+        self.release_disabled();
         if self.root.reconcile()? || self.root.needs_measure() {
             self.place()?
         } else {

@@ -9,8 +9,8 @@ pub use parley::{Alignment, LineHeight};
 pub use text::{Text, TextFace, Typesetter};
 use vello::{
     Scene,
-    kurbo::{Affine, RoundedRect, Stroke},
-    peniko::{Color, Fill},
+    kurbo::{Affine, BezPath, Cap, Join, RoundedRect, Stroke},
+    peniko::{BlendMode, Color, Fill},
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -115,6 +115,43 @@ impl Canvas {
             .push_clip_layer(Fill::NonZero, self.transform, &shape);
         draw(self);
         self.scene.pop_layer();
+    }
+
+    /// Draw a subtree as one group with reduced opacity.
+    pub fn faded(&mut self, bounds: Rect, opacity: f32, draw: impl FnOnce(&mut Self)) {
+        let shape = vello::kurbo::Rect::new(
+            bounds.x.into(),
+            bounds.y.into(),
+            (bounds.x + bounds.width).into(),
+            (bounds.y + bounds.height).into(),
+        );
+        self.scene.push_layer(
+            Fill::NonZero,
+            BlendMode::default(),
+            opacity.clamp(0., 1.),
+            self.transform,
+            &shape,
+        );
+        draw(self);
+        self.scene.pop_layer();
+    }
+
+    /// Stroke connected lines with round ends.
+    pub fn polyline(&mut self, points: &[(f32, f32)], width: f32, color: u32) {
+        let mut path = BezPath::new();
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let point = (f64::from(x), f64::from(y));
+            if i == 0 {
+                path.move_to(point)
+            } else {
+                path.line_to(point)
+            }
+        }
+        let stroke = Stroke::new(width.into())
+            .with_caps(Cap::Round)
+            .with_join(Join::Round);
+        self.scene
+            .stroke(&stroke, self.transform, rgb(color), None, &path);
     }
 
     pub fn draw_text(&mut self, text: &Text, x: f32, y: f32, color: u32) {

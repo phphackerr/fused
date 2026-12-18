@@ -42,19 +42,24 @@ pub(super) struct Paint {
 }
 
 impl Element {
-    fn focusable(&self) -> bool {
+    fn is_control(&self) -> bool {
         self.button.is_some() || matches!(self.content, Content::Input(_))
     }
 
-    fn tab_stops(&self, out: &mut Vec<NodeId>) {
+    fn focusable(&self) -> bool {
+        self.is_control() && !self.is_disabled()
+    }
+
+    /// Includes `current` even when it is disabled, so Tab continues from it.
+    fn tab_stops(&self, current: Option<NodeId>, out: &mut Vec<NodeId>) {
         if self.hidden() {
             return;
         }
-        if self.focusable() {
+        if self.focusable() || self.is_control() && current == Some(self.id) {
             out.push(self.id)
         }
         for child in self.children() {
-            child.tab_stops(out)
+            child.tab_stops(current, out)
         }
     }
 
@@ -82,8 +87,8 @@ impl Element {
         if self.hidden() || self.scroll.clips() && !self.bounds.contains(point) {
             return None;
         }
-        if self.focusable() {
-            return self.bounds.contains(point).then_some(self);
+        if self.is_control() {
+            return (self.focusable() && self.bounds.contains(point)).then_some(self);
         }
         self.children()
             .iter()
@@ -121,9 +126,24 @@ impl Ui {
         }
     }
 
+    /// A focused control that becomes disabled keeps its place in the tab
+    /// order but stops editing.
+    pub(super) fn release_disabled(&mut self) {
+        let Some(node) = self.focus.id.and_then(|id| self.root.find(id)) else {
+            return;
+        };
+        if node.is_disabled() {
+            let composing = matches!(&node.content, Content::Input(field) if field.composing());
+            self.focus.selecting = false;
+            if composing {
+                self.edit(Edit::ClearCompose);
+            }
+        }
+    }
+
     fn step_focus(&mut self, backwards: bool) -> bool {
         let mut stops = Vec::new();
-        self.root.tab_stops(&mut stops);
+        self.root.tab_stops(self.focus.id, &mut stops);
         if stops.is_empty() {
             return false;
         }
@@ -184,8 +204,13 @@ impl Ui {
         if tab {
             return !modifiers.command && self.step_focus(modifiers.shift);
         }
+        if node.is_disabled() {
+            return false;
+        }
         if let Some(button) = &mut node.button {
-            let activate = matches!(key, Key::Enter | Key::Space) && !modifiers.command;
+            // Enter does not toggle a checkbox.
+            let enter = key == Key::Enter && !matches!(node.content, Content::Check(_));
+            let activate = (enter || key == Key::Space) && !modifiers.command;
             if activate && !repeat {
                 self.focus.ring = true;
                 fused_reactive::batch(&mut button.action);
@@ -219,6 +244,17 @@ impl Ui {
                 return false;
             };
             return match letter.as_str() {
+                "z" | "y" => {
+                    let redo = letter == "y" || modifiers.shift;
+                    let changed = field.undo(&mut self.fonts, redo, node.bounds.width);
+                    if changed {
+                        let id = node.id;
+                        self.focus.last_press = None;
+                        self.focus.since = Instant::now();
+                        self.root.reveal(id);
+                    }
+                    changed
+                }
                 "a" => self.edit(Edit::SelectAll),
                 "c" | "x" => {
                     let Some(selected) = field.selected() else {
@@ -243,6 +279,11 @@ impl Ui {
     }
 
     pub(super) fn compose(&mut self, event: ImeEvent) -> bool {
+        // A late event must not edit an input that was just disabled.
+        let node = self.focus.id.and_then(|id| self.root.find(id));
+        if node.is_some_and(Element::is_disabled) {
+            return false;
+        }
         match event {
             ImeEvent::Compose(text, cursor) => self.type_text(Edit::Compose(&text, cursor)),
             ImeEvent::Commit(text) => {
@@ -333,6 +374,9 @@ impl Ui {
 
     pub(super) fn caret_area(&self) -> Option<Rect> {
         let node = self.root.find(self.focus.id?)?;
+        if node.is_disabled() {
+            return None;
+        }
         match &node.content {
             // The IME can hide the caret while it composes. Report the field
             // then, because `None` would switch the IME off.

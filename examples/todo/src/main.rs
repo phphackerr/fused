@@ -9,25 +9,34 @@ use std::{
 };
 
 /// Saved tasks, or `None` before the first save.
-fn load(path: &str) -> Option<Vec<(u32, String)>> {
+fn load(path: &str) -> Option<Vec<(u32, String, bool)>> {
     let text = std::fs::read_to_string(path).ok()?;
     let task = |line: &str| {
         let (id, title) = line.split_once('\t')?;
-        Some((id.parse().ok()?, title.to_owned()))
+        // Finished tasks have a third column.
+        let (title, done) = match title.strip_suffix("\tdone") {
+            Some(title) => (title, true),
+            None => (title, false),
+        };
+        Some((id.parse().ok()?, title.to_owned(), done))
     };
     Some(text.lines().filter_map(task).collect())
 }
 
 /// Save in the background. Threads can start in any order, so each one skips
 /// its write when a newer list is already on disk.
-fn save(path: String, items: Vec<(u32, String)>) {
+fn save(path: String, items: Vec<(u32, String, bool)>) {
     static LATEST: AtomicU64 = AtomicU64::new(1);
     static WRITTEN: Mutex<u64> = Mutex::new(0);
     let version = LATEST.fetch_add(1, Ordering::Relaxed);
     fused::prelude::spawn(move || {
         let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
         if *written < version {
-            let text: String = items.iter().map(|(id, t)| format!("{id}\t{t}\n")).collect();
+            let line = |(id, title, done): &(u32, String, bool)| {
+                let done = if *done { "\tdone" } else { "" };
+                format!("{id}\t{title}{done}\n")
+            };
+            let text: String = items.iter().map(line).collect();
             match write(Path::new(&path), &text) {
                 Ok(()) => *written = version,
                 Err(error) => eprintln!("cannot save {path}: {error}"),
@@ -95,7 +104,8 @@ mod tests {
         child(ui, 2).children()[0]
             .children()
             .iter()
-            .map(|row| row.children()[0].text().unwrap())
+            // "Loading…" takes the place of the rows at first.
+            .filter_map(|row| row.children().get(1)?.text())
             .collect()
     }
 
@@ -137,16 +147,20 @@ mod tests {
         // Typing continues in the same input after submitting.
         type_text(&mut ui, "b");
         assert_eq!(child(&ui, 1).children()[0].text().unwrap(), "b");
-        // Input, Add, then the first Remove button.
+        // Input, Add, the first checkbox, then its Remove button.
         press(&mut ui, Key::Tab, None);
+        press(&mut ui, Key::Tab, None);
+        press(&mut ui, Key::Space, Some(" "));
+        assert_eq!(child(&ui, 3).text().unwrap(), "1 left");
+        wait_for_file(&path, "0\tTry the Tab key\tdone\n1\tкупить чай\n");
         press(&mut ui, Key::Tab, None);
         press(&mut ui, Key::Space, Some(" "));
         assert_eq!(titles(&ui), ["купить чай"]);
         assert_eq!(ui.focused(), None, "the removed button releases focus");
         wait_for_file(&path, "1\tкупить чай\n");
-        press(&mut ui, Key::Tab, None);
-        press(&mut ui, Key::Tab, None);
-        press(&mut ui, Key::Tab, None);
+        for _ in 0..4 {
+            press(&mut ui, Key::Tab, None);
+        }
         press(&mut ui, Key::Space, Some(" "));
         wait_for_file(&path, "");
         // An emptied list stays empty after a restart.
@@ -157,10 +171,11 @@ mod tests {
     #[test]
     fn tasks_load_from_file_in_the_background() {
         let path = temp_file("load");
-        std::fs::write(&path, "7\tИз файла\n8\tЕщё одна\n").unwrap();
+        std::fs::write(&path, "7\tИз файла\tdone\n8\tЕщё одна\n").unwrap();
         let (_guard, mut ui) = app_with_file(&path);
         ui.layout((520., 560.)).unwrap();
         wait_for(&mut ui, &["Из файла", "Ещё одна"]);
+        assert_eq!(child(&ui, 3).text().unwrap(), "1 left");
         let _ = std::fs::remove_file(&path);
     }
 }

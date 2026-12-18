@@ -23,6 +23,11 @@ impl ButtonState {
         self.armed && self.hovered(bounds)
     }
 
+    /// Forget a press that has not been released yet.
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+
     /// A click requires both a press and a release inside the button.
     pub fn update(&mut self, event: PointerEvent, bounds: Rect) -> bool {
         match event {

@@ -411,8 +411,12 @@ impl Generator<'_> {
                 "align-items and justify-content require a div",
             ));
         }
-        if !matches!(node.tag, "div" | "input") && style.padding.any() {
-            return Err(Error::at(node.offset, "padding requires a div or an input"));
+        let text_input = node.tag == "input" && !node.checkbox;
+        if !(node.tag == "div" || text_input) && style.padding.any() {
+            return Err(Error::at(
+                node.offset,
+                "padding requires a div or a text input",
+            ));
         }
         if matches!(node.tag, "div" | "input")
             && (style.text_align.is_some()
@@ -429,10 +433,10 @@ impl Generator<'_> {
                 "text properties require a text element",
             ));
         }
-        if node.tag != "input" && style.focus.is_some() {
+        if !text_input && style.focus.is_some() {
             return Err(Error::at(
                 node.offset,
-                "a :focus background requires an input",
+                "a :focus background requires a text input",
             ));
         }
         if !matches!(node.tag, "input" | "button") && style.outline.is_some() {
@@ -441,10 +445,33 @@ impl Generator<'_> {
                 "outline-color requires an input or a button",
             ));
         }
-        if node.tag != "button" && (style.hover.is_some() || style.active.is_some()) {
+        if !matches!(node.tag, "input" | "button") && style.disabled.any() {
             return Err(Error::at(
                 node.offset,
-                format!(":hover and :active require a button, found <{}>", node.tag),
+                format!(
+                    ":disabled requires a button or an input, found <{}>",
+                    node.tag
+                ),
+            ));
+        }
+        if !node.checkbox && style.accent.is_some() {
+            return Err(Error::at(node.offset, "accent-color requires a checkbox"));
+        }
+        if node.checkbox && style.disabled.color.is_some() {
+            return Err(Error::at(
+                node.offset,
+                "a :disabled color requires a button or a text input",
+            ));
+        }
+        if !(node.tag == "button" || node.checkbox)
+            && (style.hover.is_some() || style.active.is_some())
+        {
+            return Err(Error::at(
+                node.offset,
+                format!(
+                    ":hover and :active require a button or a checkbox, found <{}>",
+                    node.tag
+                ),
             ));
         }
         if !matches!(node.tag, "button" | "input")
@@ -526,6 +553,8 @@ impl Generator<'_> {
                 code = quote!(#code.overflow(#x,#y));
             }
             quote!(#code.dimensions(#width,#height))
+        } else if node.checkbox {
+            self.checkbox(node, &style)?
         } else if node.tag == "input" {
             self.input_element(node, style.clone())?
         } else {
@@ -590,6 +619,10 @@ impl Generator<'_> {
                 code
             }
         };
+        if let Some(disabled) = node.disabled {
+            let disabled = self.disabled(disabled, &style)?;
+            code = quote!(#code #disabled);
+        }
         // Box-level properties apply to every element kind.
         if style.margin.any() {
             let margin = style.margin.resolve().map(length);

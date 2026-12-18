@@ -216,6 +216,8 @@ pub struct Style {
     pub active: Option<u32>,
     pub focus: Option<u32>,
     pub outline: Option<u32>,
+    pub accent: Option<u32>,
+    pub disabled: Disabled,
     pub outline_width: Option<f32>,
     pub outline_color: Option<u32>,
     pub border: Border,
@@ -227,6 +229,27 @@ pub struct Style {
     pub text_underline: Option<bool>,
     pub text_strike: Option<bool>,
     pub text_nowrap: Option<bool>,
+}
+
+/// Properties of a `:disabled` rule.
+#[derive(Default, Clone, Copy, PartialEq)]
+pub struct Disabled {
+    pub opacity: Option<f32>,
+    pub background: Option<u32>,
+    pub color: Option<u32>,
+}
+
+impl Disabled {
+    fn overlay(self, over: Self) -> Self {
+        Self {
+            opacity: over.opacity.or(self.opacity),
+            background: over.background.or(self.background),
+            color: over.color.or(self.color),
+        }
+    }
+    pub fn any(self) -> bool {
+        self != Self::default()
+    }
 }
 
 pub struct Rules(Vec<Rule>);
@@ -363,6 +386,16 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
         ("background" | "background-color", "hover") => style.hover = Some(color(v)?),
         ("background" | "background-color", "active") => style.active = Some(color(v)?),
         ("background" | "background-color", "focus") => style.focus = Some(color(v)?),
+        ("background" | "background-color", "disabled") => {
+            style.disabled.background = Some(color(v)?)
+        }
+        ("color", "disabled") => style.disabled.color = Some(color(v)?),
+        ("opacity", "disabled") => {
+            let opacity = v.parse::<f32>().ok()?;
+            style.disabled.opacity = Some(opacity).filter(|o| (0.0..=1.).contains(o));
+            style.disabled.opacity?;
+        }
+        ("accent-color", "") => style.accent = Some(color(v)?),
         ("outline-color", "focus") => style.outline = Some(color(v)?),
         ("border-color", "") => {
             let c = color(v)?;
@@ -680,7 +713,8 @@ impl Rules {
                 .unwrap_or(key)
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-                || (!state.is_empty() && !matches!(state, "hover" | "active" | "focus"))
+                || (!state.is_empty()
+                    && !matches!(state, "hover" | "active" | "focus" | "disabled"))
                 || !rule.rules.0.is_empty()
                 || !rule.declarations.important_declarations.is_empty()
             {
@@ -785,6 +819,8 @@ impl Rules {
                     hover: properties.hover.or(style.hover),
                     focus: properties.focus.or(style.focus),
                     outline: properties.outline.or(style.outline),
+                    accent: properties.accent.or(style.accent),
+                    disabled: style.disabled.overlay(properties.disabled),
                     outline_width: properties.outline_width.or(style.outline_width),
                     outline_color: properties.outline_color.or(style.outline_color),
                     border: style.border.overlay(properties.border),

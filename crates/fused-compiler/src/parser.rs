@@ -18,6 +18,11 @@ pub struct Node<'a> {
     pub value: Option<&'a str>,
     pub placeholder: Option<&'a str>,
     pub submit: Option<&'a str>,
+    pub checkbox: bool,
+    /// Expression of `checked`, or a signal when written as `bind:checked`.
+    pub checked: Option<(&'a str, bool)>,
+    pub change: Option<&'a str>,
+    pub disabled: Option<&'a str>,
     pub children: Vec<Node<'a>>,
     pub text: Vec<Part<'a>>,
 }
@@ -38,6 +43,32 @@ impl Node<'_> {
         for child in &self.children {
             child.references(out)
         }
+    }
+}
+
+impl Node<'_> {
+    /// Reject attributes that belong to the other kind of input.
+    fn check_input(&self) -> Result<()> {
+        let message = if self.checkbox {
+            if self.value.is_some() || self.placeholder.is_some() || self.submit.is_some() {
+                "a checkbox accepts bind:checked, checked, onchange and disabled"
+            } else {
+                match (self.checked, self.change) {
+                    (None, _) => "a checkbox requires bind:checked={signal} or checked={value}",
+                    (Some((_, false)), None) => {
+                        "checked={value} needs onchange={handler}; use bind:checked to write a signal"
+                    }
+                    _ => return Ok(()),
+                }
+            }
+        } else if self.checked.is_some() || self.change.is_some() {
+            "checked and onchange require <input type=\"checkbox\" />"
+        } else if self.value.is_none() {
+            "<input> requires bind:value={signal}"
+        } else {
+            return Ok(());
+        };
+        Err(Error::at(self.offset, message))
     }
 }
 
@@ -149,6 +180,10 @@ impl<'a> Cursor<'a> {
                 value: None,
                 placeholder: None,
                 submit: None,
+                checkbox: false,
+                checked: None,
+                change: None,
+                disabled: None,
                 children,
                 text: vec![],
             });
@@ -174,14 +209,18 @@ impl<'a> Cursor<'a> {
             value: None,
             placeholder: None,
             submit: None,
+            checkbox: false,
+            checked: None,
+            change: None,
+            disabled: None,
             children: vec![],
             text: vec![],
         };
         loop {
             self.skip();
             if (custom || matches!(tag, "slot" | "input")) && self.take("/>") {
-                if tag == "input" && node.value.is_none() {
-                    return Err(Error::at(offset, "<input> requires bind:value={signal}"));
+                if tag == "input" {
+                    node.check_input()?;
                 }
                 return Ok(node);
             }
@@ -198,6 +237,14 @@ impl<'a> Cursor<'a> {
             let bind = (custom || tag == "input") && self.take("bind:");
             let name = self.name()?;
             self.skip();
+            // `disabled` alone means `disabled={true}`, as in HTML.
+            if !custom && !bind && name == "disabled" && !self.rest().starts_with('=') {
+                if !matches!(tag, "button" | "input") || node.disabled.is_some() {
+                    return Err(Error::at(at, "disabled requires a button or an input"));
+                }
+                node.disabled = Some("true");
+                continue;
+            }
             self.expect("=")?;
             self.skip();
             if custom {
@@ -211,11 +258,19 @@ impl<'a> Cursor<'a> {
                 continue;
             }
             if bind {
-                if name != "value" || node.value.is_some() {
-                    return Err(Error::at(at, "expected one bind:value on <input>"));
-                }
                 self.expect("{")?;
-                node.value = Some(self.rust(false)?.trim());
+                match name {
+                    "value" if node.value.is_none() => node.value = Some(self.rust(false)?.trim()),
+                    "checked" if node.checked.is_none() => {
+                        node.checked = Some((self.rust(false)?.trim(), true))
+                    }
+                    _ => {
+                        return Err(Error::at(
+                            at,
+                            "expected one bind:value or bind:checked on <input>",
+                        ));
+                    }
+                }
                 continue;
             }
             match name {
@@ -226,6 +281,28 @@ impl<'a> Cursor<'a> {
                 "onsubmit" if tag == "input" && node.submit.is_none() => {
                     self.expect("{")?;
                     node.submit = Some(self.rust(false)?.trim())
+                }
+                "type" if tag == "input" => {
+                    self.expect("\"")?;
+                    node.checkbox = match self.until("\"")? {
+                        "checkbox" => true,
+                        "text" => false,
+                        other => {
+                            return Err(Error::at(at, format!("unsupported input type `{other}`")));
+                        }
+                    }
+                }
+                "checked" if tag == "input" && node.checked.is_none() => {
+                    self.expect("{")?;
+                    node.checked = Some((self.rust(false)?.trim(), false))
+                }
+                "onchange" if tag == "input" && node.change.is_none() => {
+                    self.expect("{")?;
+                    node.change = Some(self.rust(false)?.trim())
+                }
+                "disabled" if matches!(tag, "button" | "input") && node.disabled.is_none() => {
+                    self.expect("{")?;
+                    node.disabled = Some(self.rust(false)?.trim())
                 }
                 "class" if node.class.is_none() => {
                     self.expect("\"")?;

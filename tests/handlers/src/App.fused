@@ -32,6 +32,10 @@
     fn chain() { bump(2); bump(count); finish(); }
     fn finish() { let bump = 1; if count > bump { push_in_match(); } }
     fn bump(by: usize) { count += by; }
+
+    let agreed = state(false);
+    fn note(on: bool) { name = format!("{on} {agreed}"); }
+    fn tick() { count += 1; }
 </script>
 
 <div>
@@ -53,6 +57,9 @@
     <button onclick={borrowed_compound}>borrowed_compound</button>
     <button onclick={load}>load</button>
     <button onclick={load_nested}>load_nested</button>
+    <input class="bound" type="checkbox" bind:checked={agreed} onchange={note} />
+    <input type="checkbox" checked={count % 2 == 1} onchange={tick} disabled={!agreed} />
+    <button onclick={tick} disabled={count > 0}>once</button>
     {#if count == 0}<button onclick={chain}>chain</button>{/if}
     <p>{format!("{items:?} {count} {name:?} {task:?} {chosen:?}")}</p>
     <p>{format!("started {}", started.len())}</p>

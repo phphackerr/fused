@@ -100,6 +100,8 @@ fn shortcut(character: &str, physical: PhysicalKey) -> String {
         PhysicalKey::Code(KeyCode::KeyC) => "c",
         PhysicalKey::Code(KeyCode::KeyV) => "v",
         PhysicalKey::Code(KeyCode::KeyX) => "x",
+        PhysicalKey::Code(KeyCode::KeyY) => "y",
+        PhysicalKey::Code(KeyCode::KeyZ) => "z",
         _ => character,
     }
     .to_owned()

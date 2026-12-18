@@ -246,6 +246,16 @@ impl Element {
                 }
                 tree.new_leaf_with_context(style, Leaf::Fixed(width, height))
             }
+            Content::Check(_) => {
+                let (width, height) = super::control::NATURAL;
+                if self.width == Length::Auto {
+                    style.size.width = length(width)
+                }
+                if self.height == Length::Auto {
+                    style.size.height = length(height)
+                }
+                tree.new_leaf_with_context(style, Leaf::Fixed(width, height))
+            }
             Content::Custom(_) => tree
                 .new_leaf_with_context(style, Leaf::Fixed(self.bounds.width, self.bounds.height)),
             Content::Flex {

@@ -152,3 +152,29 @@ fn load_nested() {
 fn chain() {
     check("chain", "[1, 2, 5] 4 \" n \" (1, \"t\") None");
 }
+
+#[test]
+fn controls() {
+    fn boxes(ui: &Ui) -> Vec<&Element> {
+        let children = ui.root().children().iter();
+        children.filter(|c| c.checked().is_some()).collect()
+    }
+    fn toggle(ui: &mut Ui, index: usize) {
+        let bounds = boxes(ui)[index].bounds();
+        ui.pointer(PointerEvent::Move(bounds.x + 2., bounds.y + 2.));
+        ui.pointer(PointerEvent::Press);
+        ui.pointer(PointerEvent::Release);
+        ui.prepare().unwrap();
+    }
+    let mut ui = app();
+    ui.layout((800., 2000.)).unwrap();
+    toggle(&mut ui, 1);
+    assert_eq!(boxes(&ui)[1].checked(), Some(false), "disabled at first");
+    toggle(&mut ui, 0);
+    wait_for(&mut ui, "[1, 2] 0 \"true true\" (1, \"t\") None");
+    toggle(&mut ui, 1);
+    assert_eq!(boxes(&ui)[1].checked(), Some(true));
+    // Already counted once, so the button is disabled.
+    click(&mut ui, "once");
+    wait_for(&mut ui, "[1, 2] 1 \"true true\" (1, \"t\") None");
+}

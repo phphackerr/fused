@@ -499,3 +499,59 @@ fn invalid_inputs_are_diagnostics() {
         assert!(error.contains(message), "{error}");
     }
 }
+
+#[test]
+fn checkboxes_and_disabled_controls_are_generated() {
+    let script = "<script>let on=state(false); let busy=state(false); fn go(){} fn set(v: bool){on = v;}</script>";
+    let code = compile_source(&format!(
+        "{script}<div><input type=\"checkbox\" bind:checked={{on}} onchange={{go}} disabled={{busy || on}} /><input type=\"checkbox\" checked={{!on}} onchange={{set}} /><button onclick={{go}} disabled>x</button></div><style>input {{ accent-color: #010203; }} button:disabled {{ background: #040506; }}</style>"
+    ))
+    .unwrap();
+    syn::parse_file(&code.rust).unwrap();
+    assert!(code.warnings.is_empty());
+    let rust = code.rust.replace(' ', "");
+    for part in [
+        "accent:66051u32",
+        "busy.get()||on.get()",
+        "!on.get()",
+        "on.set(__fused_on);__fused_change();",
+        "__fused_change(__fused_on);",
+        ".disabled({move||true})",
+        "opacity:1f32,background:::core::option::Option::Some(263430u32)",
+    ] {
+        assert!(rust.contains(part), "{part} in {rust}");
+    }
+    for (body, message) in [
+        ("<input type=\"checkbox\" />", "requires bind:checked"),
+        ("<input type=\"checkbox\" checked={on} />", "needs onchange"),
+        ("<input type=\"checkbox\" bind:checked={nope} />", "state()"),
+        (
+            "<input type=\"checkbox\" bind:checked={on} bind:value={on} />",
+            "a checkbox accepts",
+        ),
+        (
+            "<input bind:value={on} checked={on} />",
+            "type=\"checkbox\"",
+        ),
+        (
+            "<input type=\"radio\" bind:checked={on} />",
+            "unsupported input type",
+        ),
+        ("<p disabled>x</p>", "button or an input"),
+        (
+            "<p>x</p><style>p:disabled { color: red; }</style>",
+            ":disabled requires",
+        ),
+        (
+            "<button onclick={go}>x</button><style>button:disabled { opacity: 2; }</style>",
+            "unsupported CSS",
+        ),
+        (
+            "<button onclick={go}>x</button><style>button { accent-color: red; }</style>",
+            "checkbox",
+        ),
+    ] {
+        let error = failure(&format!("{script}{body}")).to_string();
+        assert!(error.contains(message), "{body}: {error}");
+    }
+}
