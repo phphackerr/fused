@@ -66,3 +66,38 @@ fn dynamic_layout_respects_declared_dimensions() {
         assert_eq!((bounds.width, bounds.height), (280., 160.));
     }
 }
+
+#[test]
+fn surviving_rows_never_mix_old_items_with_new_signals() {
+    let names = Signal::new(vec!["a", "b"]);
+    let rows = Signal::new(vec![(1, 1_usize)]);
+    let (source, lookup) = (rows.clone(), names.clone());
+    let list = Element::keyed(
+        move || source.get(),
+        |row| row.0,
+        move |row| {
+            let names = lookup.clone();
+            Element::bound_text(
+                move || names.get()[row.get().1].to_owned(),
+                16.,
+                0,
+                (50., 20.),
+            )
+        },
+        0.,
+    );
+    let mut ui = Ui::new(list, 0);
+    ui.layout((500., 400.)).unwrap();
+    let id = ui.root().children()[0].id();
+    fused_reactive::batch(|| {
+        names.set(vec!["only"]);
+        rows.set(vec![(1, 0), (2, 0)]);
+    });
+    // The next snapshot replaces one that was never drawn.
+    rows.set(vec![(3, 0), (1, 0)]);
+    ui.prepare().unwrap();
+    let children = ui.root().children();
+    assert_eq!(children.len(), 2);
+    assert_eq!(children[1].id(), id, "the surviving row keeps its element");
+    assert_eq!(children[1].text().as_deref(), Some("only"));
+}

@@ -6,6 +6,7 @@ use lightningcss::{
     traits::{Parse, ToCss},
     values::color::CssColor,
 };
+use std::cell::Cell;
 
 #[derive(Default, Clone, Copy)]
 pub struct Style {
@@ -27,6 +28,8 @@ pub struct Style {
 pub struct Rules(Vec<Rule>);
 
 struct Rule {
+    at: usize,
+    matched: Cell<bool>,
     selector: String,
     properties: Style,
 }
@@ -136,6 +139,8 @@ impl Rules {
                     .ok_or_else(|| Error::at(at, format!("unsupported CSS: {name}: {value}")))?;
             }
             rules.push(Rule {
+                at,
+                matched: Cell::new(false),
                 selector,
                 properties,
             });
@@ -144,15 +149,37 @@ impl Rules {
         Ok(Self(rules))
     }
 
+    /// Rules that styled no element, usually because of a misspelled name.
+    pub fn unmatched(&self) -> impl Iterator<Item = Error> + '_ {
+        self.0
+            .iter()
+            .filter(|rule| !rule.matched.get())
+            .map(|rule| {
+                Error::at(
+                    rule.at,
+                    format!("CSS rule `{}` matches no element", rule.selector),
+                )
+            })
+    }
+
     pub fn resolve(&self, node: &Node, parent: Style) -> Style {
         let mut style = Style {
             color: parent.color,
             font: parent.font,
             ..Default::default()
         };
+        // Components, slots and control blocks have no box of their own.
+        if node.directive.is_some()
+            || node.tag == "slot"
+            || node.tag.as_bytes()[0].is_ascii_uppercase()
+        {
+            return style;
+        }
         for Rule {
             selector,
             properties,
+            matched,
+            ..
         } in &self.0
         {
             let key = selector
@@ -164,6 +191,7 @@ impl Rules {
                         .is_some_and(|s| s.split_whitespace().any(|x| x == class))
                 })
             {
+                matched.set(true);
                 style = Style {
                     width: properties.width.or(style.width),
                     height: properties.height.or(style.height),

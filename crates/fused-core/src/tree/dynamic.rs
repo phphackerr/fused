@@ -86,10 +86,11 @@ impl Element {
         }
         struct Shared<T, K> {
             rows: Vec<Row<T, K>>,
-            pending: Option<Vec<(K, T)>>,
+            // Items of surviving rows were already delivered to their signals.
+            pending: Option<Vec<(K, Option<T>)>>,
             initial: bool,
         }
-        let shared = Rc::new(RefCell::new(Shared {
+        let shared = Rc::new(RefCell::new(Shared::<T, K> {
             rows: Vec::new(),
             pending: None,
             initial: true,
@@ -106,12 +107,33 @@ impl Element {
                     eprintln!("Fused: ignored list update containing duplicate keys");
                     return;
                 }
-                for row in &shared.borrow().rows {
-                    if !keys.contains(&row.key) {
-                        row.scope.retire();
+                let live: BTreeMap<_, _> = {
+                    let shared = shared.borrow();
+                    for row in &shared.rows {
+                        if !keys.contains(&row.key) {
+                            row.scope.retire();
+                        }
                     }
-                }
-                shared.borrow_mut().pending = Some(snapshot);
+                    shared
+                        .rows
+                        .iter()
+                        .filter(|row| !row.scope.retired.get())
+                        .map(|row| (row.key.clone(), row.signal.clone()))
+                        .collect()
+                };
+                // Refresh surviving rows before ordinary effects run, so a
+                // row never combines its old item with newer signal values.
+                let pending = snapshot
+                    .into_iter()
+                    .map(|(key, item)| match live.get(&key) {
+                        Some(signal) => {
+                            signal.set(item);
+                            (key, None)
+                        }
+                        None => (key, Some(item)),
+                    })
+                    .collect();
+                shared.borrow_mut().pending = Some(pending);
                 let request = wake.borrow().clone();
                 if let Some(request) = request {
                     request()
@@ -134,9 +156,6 @@ impl Element {
                             .map(|(k, _)| k)
                             .eq(shared.rows.iter().map(|r| &r.key));
                     if !changed {
-                        for (row, (_, item)) in shared.rows.iter().zip(snapshot) {
-                            row.signal.set(item)
-                        }
                         return Ok(false);
                     }
                     let mut old: BTreeMap<_, _> = shared
@@ -148,11 +167,9 @@ impl Element {
                         .collect();
                     for (key, item) in snapshot {
                         let (row, child) = match old.remove(&key) {
-                            Some((row, child)) => {
-                                row.signal.set(item);
-                                (row, child)
-                            }
+                            Some(retained) => retained,
                             None => {
+                                let item = item.expect("new rows carry their item");
                                 let signal = Signal::new(item);
                                 let child = build(signal.clone());
                                 let mut scope = RowScope::default();

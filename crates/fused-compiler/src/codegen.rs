@@ -29,6 +29,21 @@ fn overflow(mode: Option<Overflow>) -> TokenStream {
     quote!(::fused::prelude::Overflow::#variant)
 }
 
+/// Join wrapped source lines with one space. Spacing within a line and line
+/// breaks produced by Rust expressions are intentional and stay untouched.
+fn join_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_whitespace()) {
+        out.push_str(&rest[..start]);
+        let tail = rest[start..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let gap = &rest[start..rest.len() - tail.len()];
+        out.push_str(if gap.contains('\n') { " " } else { gap });
+        rest = tail;
+    }
+    out + rest
+}
+
 #[derive(Default, Clone)]
 struct Bindings {
     inputs: Vec<TokenStream>,
@@ -260,6 +275,26 @@ impl Generator<'_> {
                 "padding, gap and flex-direction require a div",
             ));
         }
+        if node.tag != "button" && (style.hover.is_some() || style.active.is_some()) {
+            return Err(Error::at(
+                node.offset,
+                format!(":hover and :active require a button, found <{}>", node.tag),
+            ));
+        }
+        if node.tag != "button"
+            && style.background.is_none()
+            && style.overflow_x.is_none()
+            && style.overflow_y.is_none()
+            && style.radius.is_some_and(|radius| radius > 0.)
+        {
+            self.output.warnings.push(Error::at(
+                node.offset,
+                format!(
+                    "border-radius on <{}> has no effect without a background",
+                    node.tag
+                ),
+            ));
+        }
         let id = format_ident!("__fused_node_{}", self.next);
         self.next += 1;
         let width = dimension(style.width);
@@ -313,7 +348,8 @@ impl Generator<'_> {
             for part in &node.text {
                 match part {
                     Part::Static(text) => {
-                        pattern.push_str(text);
+                        let text = join_lines(text);
+                        pattern.push_str(&text);
                         format_pattern.push_str(&text.replace('{', "{{").replace('}', "}}"));
                     }
                     Part::Expr(raw) => {
@@ -395,6 +431,7 @@ pub(crate) fn generate_named(source: &str, c: Component, name: Option<&str>) -> 
         output: Output {
             rust: "pub fn app() -> ::fused::prelude::Ui {\n".into(),
             map: String::new(),
+            warnings: Vec::new(),
         },
     };
     g.script(c.script)?;
@@ -424,6 +461,7 @@ pub(crate) fn generate_named(source: &str, c: Component, name: Option<&str>) -> 
         let (_, at, expr) = g.expression(&c.root, Style::default())?;
         g.emit(at, expr);
         g.output.rust.push_str("}}\n");
+        g.output.warnings.extend(g.rules.unmatched());
         return Ok(g.output);
     }
     let root = g.node(&c.root, Style::default())?;
@@ -432,5 +470,6 @@ pub(crate) fn generate_named(source: &str, c: Component, name: Option<&str>) -> 
         quote!(::fused::prelude::Ui::new(#root,#background)),
     );
     g.output.rust.push_str("}\n");
+    g.output.warnings.extend(g.rules.unmatched());
     Ok(g.output)
 }

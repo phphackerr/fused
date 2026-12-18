@@ -41,6 +41,8 @@ pub struct Output {
     pub rust: String,
     /// One line per generated statement: generated line, source line, source column.
     pub map: String,
+    /// Styles that compile but have no visible effect.
+    pub warnings: Vec<Error>,
 }
 
 pub fn compile_source(source: &str) -> Result<Output> {
@@ -93,6 +95,10 @@ fn compile_file(
             let (line, col) = e.location(&source);
             format!("{}:{line}:{col}: {e}", path.display())
         })?;
+    for warning in &output.warnings {
+        let (line, col) = warning.location(&source);
+        println!("cargo::warning={}:{line}:{col}: {warning}", path.display());
+    }
     for child in references {
         compile_file(
             &path.with_file_name(format!("{child}.fused")),

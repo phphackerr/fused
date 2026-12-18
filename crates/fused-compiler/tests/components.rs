@@ -112,3 +112,39 @@ fn component_inputs_and_list_keys_are_checked() {
         failure(source);
     }
 }
+
+#[test]
+fn interactive_states_outside_buttons_are_rejected() {
+    for source in [
+        "<div><p>x</p></div><style>div:hover { background: red; }</style>",
+        "<p class=\"a\">x</p><style>.a:active { background: red; }</style>",
+    ] {
+        assert!(failure(source).to_string().contains("require a button"));
+    }
+}
+
+#[test]
+fn ineffective_styles_produce_located_warnings() {
+    let source = "<div><Card /><p>x</p></div>\n<style>\np { border-radius: 4px; }\n.typo { width: 1px; }\nCard { width: 1px; }\n</style>";
+    let warnings: Vec<_> = compile_source(source)
+        .unwrap()
+        .warnings
+        .iter()
+        .map(|w| (w.location(source).0, w.to_string()))
+        .collect();
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(warnings[0].0 == 1 && warnings[0].1.contains("border-radius"));
+    for (line, name) in [(4, ".typo"), (5, "Card")] {
+        assert!(warnings.iter().any(|w| w.0 == line && w.1.contains(name)));
+    }
+    let clean = "<p>x</p><style>p { background: white; border-radius: 4px; }</style>";
+    assert!(compile_source(clean).unwrap().warnings.is_empty());
+}
+
+#[test]
+fn wrapped_source_lines_join_with_one_space() {
+    let source = "<script>let n=state(1);</script><div><p>\n  first\r\n    second {n}\n  third\n</p><p>a   b</p></div>";
+    let rust = compile_source(source).unwrap().rust;
+    assert!(rust.contains(r#""first second {} third""#), "{rust}");
+    assert!(rust.contains(r#""a   b""#));
+}
