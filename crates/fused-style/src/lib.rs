@@ -20,6 +20,18 @@ pub enum Overflow {
     Clip,
 }
 
+/// How an image fills a box with other proportions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectFit {
+    /// Stretch to the box.
+    #[default]
+    Fill,
+    /// Show the whole image inside the box.
+    Contain,
+    /// Fill the box and crop the rest.
+    Cover,
+}
+
 /// Placement of children along a flex container's axes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Placement {

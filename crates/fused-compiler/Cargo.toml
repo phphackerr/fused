@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 fused-style.workspace = true
+image.workspace = true
 lightningcss.workspace = true
 proc-macro2.workspace = true
 quote.workspace = true

@@ -1,5 +1,5 @@
 use crate::{Error, Result, parser::Node};
-use fused_style::{Distribution, Leading, Length, Overflow, Placement, TextAlign, Wrap};
+use fused_style::{Distribution, Leading, Length, ObjectFit, Overflow, Placement, TextAlign, Wrap};
 use lightningcss::{
     rules::CssRule,
     stylesheet::{PrinterOptions, StyleSheet},
@@ -217,6 +217,7 @@ pub struct Style {
     pub focus: Option<u32>,
     pub outline: Option<u32>,
     pub accent: Option<u32>,
+    pub fit: Option<ObjectFit>,
     pub disabled: Disabled,
     pub outline_width: Option<f32>,
     pub outline_color: Option<u32>,
@@ -394,6 +395,14 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
             let opacity = v.parse::<f32>().ok()?;
             style.disabled.opacity = Some(opacity).filter(|o| (0.0..=1.).contains(o));
             style.disabled.opacity?;
+        }
+        ("object-fit", "") => {
+            style.fit = Some(match v {
+                "fill" => ObjectFit::Fill,
+                "contain" => ObjectFit::Contain,
+                "cover" => ObjectFit::Cover,
+                _ => return None,
+            })
         }
         ("accent-color", "") => style.accent = Some(color(v)?),
         ("outline-color", "focus") => style.outline = Some(color(v)?),
@@ -820,6 +829,7 @@ impl Rules {
                     focus: properties.focus.or(style.focus),
                     outline: properties.outline.or(style.outline),
                     accent: properties.accent.or(style.accent),
+                    fit: properties.fit.or(style.fit),
                     disabled: style.disabled.overlay(properties.disabled),
                     outline_width: properties.outline_width.or(style.outline_width),
                     outline_color: properties.outline_color.or(style.outline_color),

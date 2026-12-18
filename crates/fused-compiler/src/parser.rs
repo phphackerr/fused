@@ -23,6 +23,9 @@ pub struct Node<'a> {
     pub checked: Option<(&'a str, bool)>,
     pub change: Option<&'a str>,
     pub disabled: Option<&'a str>,
+    /// File shown by an image, relative to the component.
+    pub src: Option<&'a str>,
+    pub alt: Option<&'a str>,
     pub children: Vec<Node<'a>>,
     pub text: Vec<Part<'a>>,
 }
@@ -51,6 +54,8 @@ impl<'a> Node<'a> {
             checked: None,
             change: None,
             disabled: None,
+            src: None,
+            alt: None,
             children: vec![],
             text: vec![],
         }
@@ -231,7 +236,7 @@ impl<'a> Cursor<'a> {
         if !custom
             && !matches!(
                 tag,
-                "div" | "label" | "h1" | "p" | "span" | "button" | "input" | "slot"
+                "div" | "label" | "h1" | "p" | "span" | "button" | "input" | "img" | "slot"
             )
         {
             return Err(Error::at(offset, format!("unsupported element <{tag}>")));
@@ -239,14 +244,17 @@ impl<'a> Cursor<'a> {
         let mut node = Node::new(tag, offset);
         loop {
             self.skip();
-            if (custom || matches!(tag, "slot" | "input")) && self.take("/>") {
+            if (custom || matches!(tag, "slot" | "input" | "img")) && self.take("/>") {
+                if tag == "img" && node.src.is_none() {
+                    return Err(Error::at(offset, "<img> requires src=\"file.png\""));
+                }
                 if tag == "input" {
                     node.check_input()?;
                 }
                 return Ok(node);
             }
-            if tag == "input" && self.rest().starts_with('>') {
-                return Err(Error::at(self.pos, "close <input> with `/>`"));
+            if matches!(tag, "input" | "img") && self.rest().starts_with('>') {
+                return Err(Error::at(self.pos, format!("close <{tag}> with `/>`")));
             }
             if tag == "slot" {
                 return Err(Error::at(offset, "expected <slot />"));
@@ -324,6 +332,16 @@ impl<'a> Cursor<'a> {
                 "disabled" if matches!(tag, "button" | "input") && node.disabled.is_none() => {
                     self.expect("{")?;
                     node.disabled = Some(self.rust(false)?.trim())
+                }
+                "src" if tag == "img" && node.src.is_none() => {
+                    if !self.take("\"") {
+                        return Err(Error::at(at, "src must be a file name in quotes"));
+                    }
+                    node.src = Some(self.until("\"")?)
+                }
+                "alt" if tag == "img" && node.alt.is_none() => {
+                    self.expect("\"")?;
+                    node.alt = Some(self.until("\"")?)
                 }
                 "class" if node.class.is_none() => {
                     self.expect("\"")?;

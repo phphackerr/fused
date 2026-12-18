@@ -11,6 +11,8 @@ use taffy::{prelude::*, style::Overflow as TaffyOverflow};
 enum Leaf {
     Label(Rc<RefCell<Label>>),
     Fixed(f32, f32),
+    /// Natural size of an image, which scales with one ratio.
+    Image(f32, f32),
 }
 type Tree = TaffyTree<Leaf>;
 
@@ -103,6 +105,25 @@ fn measure(
     }
 }
 
+fn measure_image(
+    (width, height): (f32, f32),
+    known: Size<Option<f32>>,
+    space: Size<AvailableSpace>,
+) -> Size<f32> {
+    let ratio = height / width;
+    let w = known
+        .width
+        .unwrap_or_else(|| match (known.height, space.width) {
+            (Some(h), _) => h / ratio,
+            (None, AvailableSpace::Definite(limit)) => width.min(limit),
+            _ => width,
+        });
+    Size {
+        width: w,
+        height: known.height.unwrap_or(w * ratio),
+    }
+}
+
 impl Element {
     pub(super) fn needs_measure(&self) -> bool {
         match &self.content {
@@ -149,6 +170,9 @@ impl Element {
                         context.map_or(Size::ZERO, |leaf| match leaf {
                             Leaf::Label(label) => {
                                 measure(&mut label.borrow_mut(), fonts, known, space)
+                            }
+                            Leaf::Image(width, height) => {
+                                measure_image((*width, *height), known, space)
                             }
                             Leaf::Fixed(width, height) => Size {
                                 width: known.width.unwrap_or(*width),
@@ -245,6 +269,21 @@ impl Element {
                     style.size.height = length(height)
                 }
                 tree.new_leaf_with_context(style, Leaf::Fixed(width, height))
+            }
+            Content::Image(picture) => {
+                let (width, height) = picture.size;
+                // A height limit also limits the width of a scaled image.
+                if let (Length::Auto, Length::Auto, Length::Px(limit)) =
+                    (self.width, self.height, self.max_size.1)
+                {
+                    let limit = limit.max(0.) * width / height;
+                    match self.max_size.0 {
+                        Length::Auto => style.max_size.width = length(limit),
+                        Length::Px(own) => style.max_size.width = length(own.max(0.).min(limit)),
+                        Length::Percent(_) => {}
+                    }
+                }
+                tree.new_leaf_with_context(style, Leaf::Image(width, height))
             }
             Content::Check(_) => {
                 let (width, height) = super::control::NATURAL;

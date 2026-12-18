@@ -25,7 +25,9 @@ mod history;
 mod scroll;
 use scroll::Scroll;
 mod label;
+mod picture;
 use label::Label;
+use picture::Picture;
 
 /// Stable for the lifetime of one mounted element.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -78,6 +80,7 @@ enum Content {
     },
     Input(Box<Field>),
     Check(Check),
+    Image(Picture),
     Custom(Painter),
 }
 
@@ -607,13 +610,7 @@ impl Element {
                 }
             }
             Content::Label { label, .. } => {
-                let [top, right, bottom, left] = self.border_widths();
-                let area = Rect {
-                    x: self.bounds.x + left,
-                    y: self.bounds.y + top,
-                    width: self.bounds.width - left - right,
-                    height: self.bounds.height - top - bottom,
-                };
+                let area = self.inside_borders();
                 label
                     .borrow()
                     .draw(canvas, area, look.and_then(|look| look.color))
@@ -629,6 +626,11 @@ impl Element {
                 )
             }
             Content::Check(check) => check.draw(canvas, self.bounds),
+            Content::Image(picture) => {
+                let border = self.border_widths().into_iter().fold(0., f32::max);
+                let radius = (self.radius - border).max(0.);
+                picture.draw(canvas, self.inside_borders(), radius)
+            }
             Content::Custom(paint) => paint(canvas, self.bounds),
         }
     }
@@ -636,6 +638,16 @@ impl Element {
     /// Border widths in CSS order: top, right, bottom, left.
     fn border_widths(&self) -> [f32; 4] {
         self.borders.map(|edge| edge.map_or(0., |(width, _)| width))
+    }
+
+    fn inside_borders(&self) -> Rect {
+        let [top, right, bottom, left] = self.border_widths();
+        Rect {
+            x: self.bounds.x + left,
+            y: self.bounds.y + top,
+            width: self.bounds.width - left - right,
+            height: self.bounds.height - top - bottom,
+        }
     }
 
     /// Uniform borders follow the rounded corners. Mixed edges paint as

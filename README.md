@@ -53,7 +53,7 @@ Cargo installs the `fused` command into its `bin` directory, which rustup normal
 
 Start with the [counter source](examples/counter/src/App.fused). Its [build script](examples/counter/build.rs) compiles the component and its styles before Rust builds the application. The [task list](examples/tasks/src/App.fused) adds typed props, events, slots, two-way bindings, and keyed rows.
 
-The [reader example](examples/reader/src/App.fused) uses automatic text measurement, wrapping, percentage dimensions, and a scrollable panel. Width and height accept `auto`, pixels, or percentages. The [to-do list](examples/todo/src/App.fused) binds an input to a string and saves tasks to `tasks.txt` in the background. Set `FUSED_TODO_FILE` to use another file. See the [architecture and supported syntax](ARCHITECTURE.md) for implementation details and planned features.
+The [reader example](examples/reader/src/App.fused) uses an image, automatic text measurement, wrapping, percentage dimensions, and a scrollable panel. Width and height accept `auto`, pixels, or percentages. The [to-do list](examples/todo/src/App.fused) binds an input to a string and saves tasks to `tasks.txt` in the background. Set `FUSED_TODO_FILE` to use another file. See the [architecture and supported syntax](ARCHITECTURE.md) for implementation details and planned features.
 
 ## Check a change
 

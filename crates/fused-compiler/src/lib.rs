@@ -3,7 +3,10 @@ mod codegen;
 mod parser;
 mod style;
 
-use std::{env, fmt, fs, path::Path};
+use std::{
+    env, fmt, fs,
+    path::{Path, PathBuf},
+};
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug)]
@@ -43,13 +46,17 @@ pub struct Output {
     /// `generated_start generated_end source_start source_end`.
     /// A statement's line comes before its tokens and has an empty source range.
     pub map: String,
+    /// Files compiled into the application.
+    pub files: Vec<PathBuf>,
     /// Styles that compile but have no visible effect.
     pub warnings: Vec<Error>,
 }
 
+/// Compile a component without a file. Images are relative to the working
+/// directory.
 pub fn compile_source(source: &str) -> Result<Output> {
     let component = parser::parse(source)?;
-    codegen::generate(source, component)
+    codegen::generate(source, component, Path::new(""), None)
 }
 
 /// Build script entry point. Emits a factory named `app` into OUT_DIR.
@@ -91,12 +98,16 @@ fn compile_file(
                 ));
             }
             c.root.references(&mut references);
-            codegen::generate_named(&source, c, name)
+            let directory = path.parent().unwrap_or(Path::new(""));
+            codegen::generate(&source, c, directory, name)
         })
         .map_err(|e| {
             let (line, col) = e.location(&source);
             format!("{}:{line}:{col}: {e}", path.display())
         })?;
+    for file in &output.files {
+        println!("cargo::rerun-if-changed={}", file.display());
+    }
     for warning in &output.warnings {
         let (line, col) = warning.location(&source);
         println!("cargo::warning={}:{line}:{col}: {warning}", path.display());

@@ -3,13 +3,17 @@ use crate::{
     parser::{Component, Node, Part},
     style::{Rules, Style},
 };
-use fused_style::{Distribution, Leading, Length, Overflow, Placement, TextAlign, Wrap};
+use fused_style::{Distribution, Leading, Length, ObjectFit, Overflow, Placement, TextAlign, Wrap};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 use syn::{Expr, Item, Pat, Stmt, spanned::Spanned, visit_mut::VisitMut};
 mod component;
 mod handler;
+mod image;
 mod printer;
 use handler::Handler;
 use printer::Printer;
@@ -160,6 +164,9 @@ struct Generator<'a> {
     /// Statements of the function being generated, with source offsets.
     statements: Vec<(usize, TokenStream)>,
     warnings: Vec<Error>,
+    /// Directory of the component, for files it refers to.
+    directory: &'a Path,
+    files: Vec<PathBuf>,
 }
 
 /// A handler body waiting for the handlers it calls.
@@ -418,7 +425,7 @@ impl Generator<'_> {
                 "padding requires a div, a label or a text input",
             ));
         }
-        if (node.is_container() || node.tag == "input")
+        if (node.is_container() || matches!(node.tag, "input" | "img"))
             && (style.text_align.is_some()
                 || style.font_weight.is_some()
                 || style.font_family.is_some()
@@ -454,6 +461,9 @@ impl Generator<'_> {
                 ),
             ));
         }
+        if node.tag != "img" && style.fit.is_some() {
+            return Err(Error::at(node.offset, "object-fit requires an image"));
+        }
         if !node.checkbox && style.accent.is_some() {
             return Err(Error::at(node.offset, "accent-color requires a checkbox"));
         }
@@ -474,7 +484,7 @@ impl Generator<'_> {
                 ),
             ));
         }
-        if !matches!(node.tag, "button" | "input")
+        if !matches!(node.tag, "button" | "input" | "img")
             && style.background.is_none()
             && style.overflow_x.is_none()
             && style.overflow_y.is_none()
@@ -556,6 +566,8 @@ impl Generator<'_> {
             }
             let label = label.then(|| quote!(.labelled()));
             quote!(#code.dimensions(#width,#height) #label)
+        } else if node.tag == "img" {
+            self.image(node, &style)?
         } else if node.checkbox {
             self.checkbox(node, &style)?
         } else if node.tag == "input" {
@@ -727,11 +739,13 @@ fn parse_at<T: syn::parse::Parse>(offset: usize, open: &str, text: &str) -> Resu
     })
 }
 
-pub fn generate(source: &str, c: Component) -> Result<Output> {
-    generate_named(source, c, None)
-}
-
-pub(crate) fn generate_named(source: &str, c: Component, name: Option<&str>) -> Result<Output> {
+/// Generate a component stored in `directory`. The entry has no name.
+pub(crate) fn generate(
+    source: &str,
+    c: Component,
+    directory: &Path,
+    name: Option<&str>,
+) -> Result<Output> {
     let rules = Rules::parse(
         c.style,
         c.style.as_ptr() as usize - source.as_ptr() as usize,
@@ -747,6 +761,8 @@ pub(crate) fn generate_named(source: &str, c: Component, name: Option<&str>) -> 
         next: 0,
         statements: Vec::new(),
         warnings: Vec::new(),
+        directory,
+        files: Vec::new(),
     };
     g.script(c.script)?;
     let init = g.bindings.handlers.contains_key("init");
@@ -811,6 +827,7 @@ pub(crate) fn generate_named(source: &str, c: Component, name: Option<&str>) -> 
     Ok(Output {
         rust: printer.rust,
         map: printer.map,
+        files: g.files,
         warnings,
     })
 }

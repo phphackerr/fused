@@ -574,3 +574,44 @@ fn labels_hold_text_next_to_a_control() {
     failure("<label>text");
     failure("<label>x</label><style>label { overflow: hidden; }</style>");
 }
+
+#[test]
+fn images_are_measured_and_included() {
+    const FILE: &str = "tests/harbour.png";
+    let code = compile_source(&format!(
+        "<div><img src=\"{FILE}\" alt=\"Sea\" /></div><style>img {{ width: 50%; object-fit: cover; border-radius: 8px; }}</style>"
+    ))
+    .unwrap();
+    syn::parse_file(&code.rust).unwrap();
+    assert!(code.warnings.is_empty());
+    assert_eq!(code.files, [std::path::PathBuf::from(FILE)]);
+    let rust = code.rust.replace(' ', "");
+    for part in [
+        "\"tests/harbour.png\")),(6u32,4u32))",
+        ".object_fit(::fused::prelude::ObjectFit::Cover).alt(\"Sea\").rounded(8f32)",
+    ] {
+        assert!(rust.contains(part), "{part} in {rust}");
+    }
+    // A photo with a rotation mark takes its upright size.
+    let rotated = compile_source("<img src=\"tests/rotated.jpg\" />").unwrap();
+    assert!(rotated.rust.replace(' ', "").contains("(8u32,16u32)"));
+    for (source, message) in [
+        ("<img />", "requires src"),
+        ("<img src=\"x.png\">", "close <img>"),
+        (
+            "<img src=\"tests/none.png\" />",
+            "cannot use image `tests/none.png`",
+        ),
+        ("<img src=\"tests/components.rs\" />", "only PNG and JPEG"),
+        ("<img src={path} />", "in quotes"),
+        (
+            "<p>x</p><style>p { object-fit: cover; }</style>",
+            "requires an image",
+        ),
+    ] {
+        let error = failure(source).to_string();
+        assert!(error.contains(message), "{source}: {error}");
+    }
+    let source = "<div>\n  <img src=\"none.png\" />\n</div>";
+    assert_eq!(failure(source).location(source), (2, 13));
+}

@@ -1,16 +1,18 @@
 //! Native drawing primitives in logical pixels.
 mod editor;
 mod gpu;
+mod image;
 mod text;
 
 pub use editor::{Edit, Editor, Motion};
 pub use gpu::{RenderError, Renderer};
+pub use image::Image;
 pub use parley::{Alignment, LineHeight};
 pub use text::{Text, TextFace, Typesetter};
 use vello::{
     Scene,
     kurbo::{Affine, BezPath, Cap, Join, RoundedRect, Stroke},
-    peniko::{BlendMode, Color, Fill},
+    peniko::{BlendMode, Color, Extend, Fill, ImageBrushRef, ImageSampler},
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -134,6 +136,27 @@ impl Canvas {
         );
         draw(self);
         self.scene.pop_layer();
+    }
+
+    /// Stretch an image over an area.
+    pub fn draw_image(&mut self, image: &Image, area: Rect) {
+        if area.width <= 0. || area.height <= 0. {
+            return;
+        }
+        let (width, height) = (f64::from(area.width), f64::from(area.height));
+        let scale = self.transform.as_coeffs()[0];
+        let level = image.level(width * scale, height * scale);
+        let fit = Affine::scale_non_uniform(
+            width / f64::from(level.width),
+            height / f64::from(level.height),
+        );
+        let place = Affine::translate((f64::from(area.x), f64::from(area.y)));
+        // Edges blend with the nearest pixel, not with the opposite side.
+        let brush = ImageBrushRef {
+            image: level,
+            sampler: ImageSampler::new().with_extend(Extend::Pad),
+        };
+        self.scene.draw_image(brush, self.transform * place * fit);
     }
 
     /// Stroke connected lines with round ends.

@@ -9,7 +9,7 @@ mod window;
 pub use clipboard::Clipboard;
 pub use fused_renderer::{Alignment, Canvas, LineHeight, Rect, Text};
 pub use fused_style::{
-    BorderEdge, Distribution, Leading, Length, Overflow, Placement, TextAlign, Wrap,
+    BorderEdge, Distribution, Leading, Length, ObjectFit, Overflow, Placement, TextAlign, Wrap,
 };
 pub use input::{ButtonState, PointerEvent};
 pub use keyboard::{ImeEvent, Key, KeyEvent, Modifiers};
