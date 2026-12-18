@@ -1,0 +1,8 @@
+[workspace]
+members = ["crates/fused", "crates/fused-core", "crates/fused-compiler"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+repository = "https://github.com/phphackerr/fused"

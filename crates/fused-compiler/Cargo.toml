@@ -1,0 +1,6 @@
+[package]
+name = "fused-compiler"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "Parser and Rust code generator for .fused files."

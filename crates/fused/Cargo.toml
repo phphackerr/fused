@@ -1,0 +1,6 @@
+[package]
+name = "fused"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "Public facade for the Fused GUI framework."
