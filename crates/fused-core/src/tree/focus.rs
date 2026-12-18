@@ -1,0 +1,366 @@
+//! Keyboard focus, text editing commands and caret timing.
+use super::{Content, Cursor, Element, ImeEvent, KeyEvent, NodeId, PointerEvent, Rect, Ui, field};
+use crate::Key;
+use fused_renderer::Edit;
+use std::time::{Duration, Instant};
+
+const BLINK: Duration = Duration::from_millis(530);
+const MULTI_CLICK: Duration = Duration::from_millis(400);
+
+pub(super) struct Focus {
+    id: Option<NodeId>,
+    /// Buttons show a ring only after keyboard navigation.
+    ring: bool,
+    /// The window itself has keyboard focus.
+    active: bool,
+    /// The caret stays solid for a moment after each edit.
+    since: Instant,
+    selecting: bool,
+    last_press: Option<(Instant, (f32, f32))>,
+    clicks: u32,
+}
+
+impl Default for Focus {
+    fn default() -> Self {
+        Self {
+            id: None,
+            ring: false,
+            active: true,
+            since: Instant::now(),
+            selecting: false,
+            last_press: None,
+            clicks: 0,
+        }
+    }
+}
+
+/// Focus state needed while drawing.
+pub(super) struct Paint {
+    pub focus: Option<NodeId>,
+    pub ring: bool,
+    pub caret: bool,
+}
+
+impl Element {
+    fn focusable(&self) -> bool {
+        self.button.is_some() || matches!(self.content, Content::Input(_))
+    }
+
+    fn tab_stops(&self, out: &mut Vec<NodeId>) {
+        if self.hidden() {
+            return;
+        }
+        if self.focusable() {
+            out.push(self.id)
+        }
+        for child in self.children() {
+            child.tab_stops(out)
+        }
+    }
+
+    fn find(&self, id: NodeId) -> Option<&Element> {
+        if self.id == id {
+            return Some(self);
+        }
+        self.children().iter().find_map(|child| child.find(id))
+    }
+
+    fn find_mut(&mut self, id: NodeId) -> Option<&mut Element> {
+        if self.id == id {
+            return Some(self);
+        }
+        match &mut self.content {
+            Content::Flex { children, .. } => {
+                children.iter_mut().find_map(|child| child.find_mut(id))
+            }
+            _ => None,
+        }
+    }
+
+    /// Topmost visible control under a point.
+    fn control_at(&self, point: (f32, f32)) -> Option<&Element> {
+        if self.hidden() || self.scroll.clips() && !self.bounds.contains(point) {
+            return None;
+        }
+        if self.focusable() {
+            return self.bounds.contains(point).then_some(self);
+        }
+        self.children()
+            .iter()
+            .rev()
+            .find_map(|child| child.control_at(point))
+    }
+}
+
+impl Ui {
+    /// Element that receives keyboard input.
+    pub fn focused(&self) -> Option<NodeId> {
+        self.focus.id
+    }
+
+    /// Move keyboard focus. Ids of missing or non-interactive elements clear it.
+    pub fn set_focus(&mut self, id: Option<NodeId>) {
+        let id = id.filter(|&id| self.root.find(id).is_some_and(Element::focusable));
+        if id != self.focus.id {
+            self.edit(Edit::ClearCompose);
+            self.focus.selecting = false;
+        }
+        self.focus.id = id;
+        self.focus.since = Instant::now();
+        if let Some(id) = id {
+            self.root.reveal(id);
+        }
+    }
+
+    pub(super) fn forget_removed_focus(&mut self) {
+        if let Some(id) = self.focus.id
+            && self.root.find(id).is_none()
+        {
+            self.focus.id = None;
+            self.focus.selecting = false;
+        }
+    }
+
+    fn step_focus(&mut self, backwards: bool) -> bool {
+        let mut stops = Vec::new();
+        self.root.tab_stops(&mut stops);
+        if stops.is_empty() {
+            return false;
+        }
+        let current = stops.iter().position(|id| Some(*id) == self.focus.id);
+        let next = match (current, backwards) {
+            (Some(i), false) => (i + 1) % stops.len(),
+            (Some(i), true) => (i + stops.len() - 1) % stops.len(),
+            (None, false) => 0,
+            (None, true) => stops.len() - 1,
+        };
+        self.focus.ring = true;
+        self.set_focus(Some(stops[next]));
+        self.edit(Edit::SelectAll);
+        true
+    }
+
+    /// Apply an edit to the focused input, if there is one.
+    fn edit(&mut self, edit: Edit) -> bool {
+        let Some(node) = self.focus.id.and_then(|id| self.root.find_mut(id)) else {
+            return false;
+        };
+        let Content::Input(field) = &mut node.content else {
+            return false;
+        };
+        field.edit(&mut self.fonts, edit, node.bounds.width);
+        self.focus.since = Instant::now();
+        true
+    }
+
+    /// Edit and scroll the input back into view.
+    fn type_text(&mut self, edit: Edit) -> bool {
+        // Typing between two clicks keeps them from counting as a double click.
+        self.focus.last_press = None;
+        let edited = self.edit(edit);
+        if let Some(id) = self.focus.id.filter(|_| edited) {
+            self.root.reveal(id);
+        }
+        edited
+    }
+
+    pub(super) fn press_key(&mut self, event: KeyEvent) -> bool {
+        let KeyEvent {
+            key,
+            text,
+            modifiers,
+            repeat,
+        } = event;
+        let tab = key == Key::Tab;
+        let Some(node) = self.focus.id.and_then(|id| self.root.find_mut(id)) else {
+            return tab && !modifiers.command && self.step_focus(modifiers.shift);
+        };
+        if let Content::Input(field) = &node.content
+            && field.composing()
+        {
+            // The IME owns the keyboard until it commits or cancels.
+            return false;
+        }
+        if tab {
+            return !modifiers.command && self.step_focus(modifiers.shift);
+        }
+        if let Some(button) = &mut node.button {
+            let activate = matches!(key, Key::Enter | Key::Space) && !modifiers.command;
+            if activate && !repeat {
+                self.focus.ring = true;
+                fused_reactive::batch(&mut button.action);
+            }
+            return activate;
+        }
+        let Content::Input(field) = &mut node.content else {
+            return false;
+        };
+        if key == Key::Enter {
+            let Some(submit) = field.submit.as_mut().filter(|_| !repeat) else {
+                return false;
+            };
+            fused_reactive::batch(submit);
+            return true;
+        }
+        if let Some(motion) = field::motion(&key, modifiers) {
+            return self.type_text(Edit::Move {
+                motion,
+                select: modifiers.shift,
+            });
+        }
+        let word = modifiers.word;
+        match key {
+            Key::Backspace => return self.type_text(Edit::Backspace { word }),
+            Key::Delete => return self.type_text(Edit::Delete { word }),
+            _ => {}
+        }
+        if modifiers.command {
+            let Key::Character(letter) = key else {
+                return false;
+            };
+            return match letter.as_str() {
+                "a" => self.edit(Edit::SelectAll),
+                "c" | "x" => {
+                    let Some(selected) = field.selected() else {
+                        return false;
+                    };
+                    self.clipboard.write(selected);
+                    letter == "x" && self.type_text(Edit::Insert(""))
+                }
+                "v" => match self.clipboard.read() {
+                    Some(text) => self.type_text(Edit::Insert(&text)),
+                    None => false,
+                },
+                _ => false,
+            };
+        }
+        match text {
+            Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => {
+                self.type_text(Edit::Insert(&text))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn compose(&mut self, event: ImeEvent) -> bool {
+        match event {
+            ImeEvent::Compose(text, cursor) => self.type_text(Edit::Compose(&text, cursor)),
+            ImeEvent::Commit(text) => {
+                self.edit(Edit::ClearCompose) && self.type_text(Edit::Insert(&text))
+            }
+        }
+    }
+
+    /// Place the caret, extend a selection, or move focus to a clicked control.
+    pub(super) fn focus_pointer(&mut self, event: PointerEvent) -> bool {
+        match event {
+            PointerEvent::Press => {
+                let target = self
+                    .pointer_position
+                    .and_then(|p| self.root.control_at(p))
+                    .map(Element::id);
+                let changed = target != self.focus.id || self.focus.ring;
+                self.focus.ring = false;
+                if target != self.focus.id {
+                    self.focus.last_press = None;
+                    self.set_focus(target);
+                }
+                self.press_text() || changed
+            }
+            PointerEvent::Move(x, _) if self.focus.selecting => match self.text_offset(x) {
+                Some(x) => self.edit(Edit::Extend(x)),
+                None => false,
+            },
+            PointerEvent::Release | PointerEvent::Cancel => {
+                self.focus.selecting = false;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn text_offset(&self, x: f32) -> Option<f32> {
+        let node = self.root.find(self.focus.id?)?;
+        match &node.content {
+            Content::Input(field) => Some(field.offset(node.bounds, x)),
+            _ => None,
+        }
+    }
+
+    /// One click places the caret, two select a word, three select everything.
+    fn press_text(&mut self) -> bool {
+        let Some(point) = self.pointer_position else {
+            return false;
+        };
+        let Some(x) = self.text_offset(point.0) else {
+            return false;
+        };
+        let now = Instant::now();
+        let again = self.focus.last_press.is_some_and(|(time, last)| {
+            now - time < MULTI_CLICK
+                && (last.0 - point.0).abs() < 4.
+                && (last.1 - point.1).abs() < 4.
+        });
+        self.focus.clicks = if again { self.focus.clicks % 3 + 1 } else { 1 };
+        self.focus.last_press = Some((now, point));
+        self.focus.selecting = self.focus.clicks == 1;
+        // A click ends any composition before moving the caret.
+        self.edit(Edit::ClearCompose);
+        self.edit(match self.focus.clicks {
+            1 => Edit::Place(x),
+            2 => Edit::SelectWord(x),
+            _ => Edit::SelectAll,
+        })
+    }
+
+    pub(super) fn activate(&mut self, active: bool) -> bool {
+        if !active {
+            self.edit(Edit::ClearCompose);
+        }
+        self.focus.active = active;
+        self.focus.since = Instant::now();
+        self.focus.id.is_some()
+    }
+
+    pub(super) fn paint_state(&self) -> Paint {
+        let phase = self.focus.since.elapsed().as_millis() / BLINK.as_millis();
+        Paint {
+            focus: self.focus.id.filter(|_| self.focus.active),
+            ring: self.focus.ring,
+            caret: phase.is_multiple_of(2),
+        }
+    }
+
+    pub(super) fn caret_area(&self) -> Option<Rect> {
+        let node = self.root.find(self.focus.id?)?;
+        match &node.content {
+            // The IME can hide the caret while it composes. Report the field
+            // then, because `None` would switch the IME off.
+            Content::Input(field) => Some(field.caret_rect(node.bounds).unwrap_or(node.bounds)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn next_blink(&self) -> Option<Instant> {
+        if !self.focus.active {
+            return None;
+        }
+        self.caret_area()?;
+        let phases = self.focus.since.elapsed().as_millis() / BLINK.as_millis() + 1;
+        Some(self.focus.since + BLINK * u32::try_from(phases).unwrap_or(u32::MAX))
+    }
+
+    pub(super) fn cursor_at_pointer(&self) -> Cursor {
+        if self.focus.selecting {
+            return Cursor::Text;
+        }
+        if self.drag.is_some() {
+            return Cursor::Default;
+        }
+        match self.pointer_position.and_then(|p| self.root.control_at(p)) {
+            Some(node) if node.button.is_some() => Cursor::Pointer,
+            Some(_) => Cursor::Text,
+            None => Cursor::Default,
+        }
+    }
+}

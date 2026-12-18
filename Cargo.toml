@@ -15,6 +15,7 @@ fused-compiler = { path = "crates/fused-compiler", version = "0.0.1" }
 fused-reactive = { path = "crates/fused-reactive", version = "0.0.1" }
 fused-style = { path = "crates/fused-style", version = "0.0.1" }
 fused-renderer = { path = "crates/fused-renderer", version = "0.0.1" }
+arboard = { version = "3.6", default-features = false }
 parley = "0.6"
 pollster = "0.4"
 taffy = "0.9"

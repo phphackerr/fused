@@ -93,6 +93,42 @@ impl Element {
         }
     }
 
+    /// Scroll every enclosing viewport just enough to show an element.
+    /// Returns its final bounds, or `None` if it is not in this subtree.
+    pub(super) fn reveal(&mut self, id: super::NodeId) -> Option<Rect> {
+        if self.hidden() {
+            return None;
+        }
+        if self.id == id {
+            return Some(self.bounds);
+        }
+        let Content::Flex { children, .. } = &mut self.content else {
+            return None;
+        };
+        let mut target = children.iter_mut().find_map(|child| child.reveal(id))?;
+        if self.scroll.clips() {
+            // Align the near edge when the target is larger than the viewport.
+            let shift = |start: f32, size: f32, view: f32, span: f32| {
+                let (before, after) = (start - view, start + size - view - span);
+                if before < 0. {
+                    before
+                } else {
+                    after.clamp(0., before)
+                }
+            };
+            let area = self.bounds;
+            let wanted = (
+                shift(target.x, target.width, area.x, area.width),
+                shift(target.y, target.height, area.y, area.height),
+            );
+            let mut rest = wanted;
+            self.consume(&mut rest);
+            target.x -= wanted.0 - rest.0;
+            target.y -= wanted.1 - rest.1;
+        }
+        Some(target)
+    }
+
     fn thumb(&self, vertical: bool) -> Option<(Rect, f32)> {
         let r = self.bounds;
         let (axis, offset, limit) = if vertical {

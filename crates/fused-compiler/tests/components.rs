@@ -148,3 +148,57 @@ fn wrapped_source_lines_join_with_one_space() {
     assert!(rust.contains(r#""first second {} third""#), "{rust}");
     assert!(rust.contains(r#""a   b""#));
 }
+
+#[test]
+fn inputs_bind_a_writable_signal() {
+    let source = "<script>let name=state(String::new()); fn go(){ name = String::new(); }</script><div><input bind:value={name} placeholder=\"Your name\" onsubmit={go} /></div><style>input { padding: 6px; border-color: #112233; } input:focus { background: #fff; outline-color: #445566; }</style>";
+    let output = compile_source(source).unwrap();
+    syn::parse_file(&output.rust).unwrap();
+    assert!(output.warnings.is_empty());
+    let code = output.rust.replace([' ', '\n'], "");
+    for part in [
+        "Element::input(name.clone(),",
+        "border:1122867u32",
+        "padding:6f32",
+        "focus:16777215u32",
+        ".placeholder(\"Yourname\")",
+        ".on_submit(",
+        ".outline(4478310u32)",
+    ] {
+        assert!(code.contains(part), "missing {part} in {code}");
+    }
+}
+
+#[test]
+fn invalid_inputs_are_diagnostics() {
+    for (source, message) in [
+        ("<input placeholder=\"x\" />", "requires bind:value"),
+        (
+            "<script>let a=state(1); let b=derived(a*2);</script><input bind:value={b} />",
+            "bind:value requires",
+        ),
+        (
+            "<script>let a=state(String::new());</script><input bind:value={a}>",
+            "with `/>`",
+        ),
+        (
+            "<script>let a=state(String::new());</script><input bind:value={a} onsubmit={nope} />",
+            "declared function",
+        ),
+        (
+            "<script>let a=state(String::new());</script><input bind:text={a} />",
+            "bind:value",
+        ),
+        (
+            "<p>x</p><style>p { border-color: red; }</style>",
+            "require an input",
+        ),
+        (
+            "<p>x</p><style>p:focus { outline-color: red; }</style>",
+            "input or a button",
+        ),
+    ] {
+        let error = failure(source).to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}

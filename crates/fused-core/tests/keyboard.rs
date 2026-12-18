@@ -1,0 +1,309 @@
+use fused_core::{
+    Application, ButtonStyle, Clipboard, Cursor, Element, ImeEvent, InputStyle, Key, KeyEvent,
+    Length, Modifiers, Overflow, PointerEvent::*, Ui,
+};
+use fused_reactive::Signal;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+#[derive(Clone, Default)]
+struct Memory(Rc<RefCell<Option<String>>>);
+impl Clipboard for Memory {
+    fn read(&mut self) -> Option<String> {
+        self.0.borrow().clone()
+    }
+    fn write(&mut self, text: String) {
+        self.0.replace(Some(text));
+    }
+}
+
+const NONE: Modifiers = Modifiers {
+    shift: false,
+    command: false,
+    word: false,
+};
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..NONE
+};
+const CTRL: Modifiers = Modifiers {
+    command: true,
+    word: true,
+    ..NONE
+};
+
+fn press(ui: &mut Ui, key: Key, modifiers: Modifiers) -> bool {
+    let text = match &key {
+        Key::Character(c) if !modifiers.command => Some(c.clone()),
+        Key::Space => Some(" ".into()),
+        _ => None,
+    };
+    let changed = ui.key(KeyEvent {
+        key,
+        text,
+        modifiers,
+        repeat: false,
+    });
+    ui.prepare().unwrap();
+    changed
+}
+fn type_text(ui: &mut Ui, text: &str) {
+    for c in text.chars() {
+        press(ui, Key::Character(c.into()), NONE);
+    }
+}
+fn letter(c: &str) -> Key {
+    Key::Character(c.into())
+}
+fn input(value: &Signal<String>) -> Element {
+    Element::input(value.clone(), 16., 0, InputStyle::default())
+}
+fn button(action: impl FnMut() + 'static) -> Element {
+    let style = ButtonStyle {
+        normal: 0,
+        hover: 0,
+        pressed: 0,
+        radius: 0.,
+    };
+    Element::button("ok", 16., 0, (80., 30.), style, action)
+}
+fn mount(children: impl IntoIterator<Item = Element>) -> Ui {
+    let mut ui = Ui::new(Element::column(children, 8.), 0).with_clipboard(Memory::default());
+    ui.layout((400., 300.)).unwrap();
+    ui
+}
+/// An input that already has focus.
+fn editor(text: &str) -> (Ui, Signal<String>) {
+    let value = Signal::new(text.to_owned());
+    let mut ui = mount([input(&value)]);
+    let id = ui.root().children()[0].id();
+    ui.set_focus(Some(id));
+    (ui, value)
+}
+
+#[test]
+fn typing_writes_the_signal_and_signal_writes_replace_the_text() {
+    let (mut ui, value) = editor("");
+    let bounds = ui.root().children()[0].bounds();
+    assert_eq!(bounds.width, 200.);
+    assert!(bounds.height > 16., "an empty input keeps its line height");
+    type_text(&mut ui, "héй🙂");
+    assert_eq!(value.get(), "héй🙂");
+    press(&mut ui, Key::Backspace, NONE);
+    assert_eq!(value.get(), "héй");
+    value.set("new".into());
+    // The next key must see the new value even before a frame is drawn.
+    type_text(&mut ui, "!");
+    assert_eq!(value.get(), "new!");
+}
+
+#[test]
+fn a_value_with_line_breaks_is_not_rewritten_until_it_is_edited() {
+    let (mut ui, value) = editor("a\nb");
+    assert_eq!(ui.root().children()[0].text().unwrap(), "a b");
+    press(&mut ui, Key::Left, NONE);
+    assert_eq!(value.get(), "a\nb");
+    type_text(&mut ui, "x");
+    assert_eq!(value.get(), "a xb");
+}
+
+#[test]
+fn words_selection_and_clipboard() {
+    let (mut ui, value) = editor("one two");
+    press(
+        &mut ui,
+        Key::Left,
+        Modifiers {
+            shift: true,
+            ..CTRL
+        },
+    );
+    press(&mut ui, letter("x"), CTRL);
+    assert_eq!(value.get(), "one ");
+    press(&mut ui, Key::Home, NONE);
+    press(&mut ui, letter("v"), CTRL);
+    assert_eq!(value.get(), "twoone ");
+    press(&mut ui, letter("a"), CTRL);
+    press(&mut ui, letter("c"), CTRL);
+    press(&mut ui, Key::End, NONE);
+    press(&mut ui, letter("v"), CTRL);
+    assert_eq!(value.get(), "twoone twoone ");
+    press(&mut ui, Key::Backspace, CTRL);
+    assert_eq!(value.get(), "twoone ");
+    press(&mut ui, Key::Home, NONE);
+    press(&mut ui, Key::Right, SHIFT);
+    press(&mut ui, Key::Delete, NONE);
+    assert_eq!(value.get(), "woone ");
+    assert!(
+        !press(&mut ui, letter("q"), CTRL),
+        "unknown shortcuts type nothing"
+    );
+    assert_eq!(value.get(), "woone ");
+}
+
+#[test]
+fn pasted_line_breaks_become_spaces() {
+    let value = Signal::new(String::new());
+    let clipboard = Memory(Rc::new(RefCell::new(Some("a\r\nb\tc\u{7}".into()))));
+    let mut ui = Ui::new(input(&value), 0).with_clipboard(clipboard);
+    ui.layout((400., 300.)).unwrap();
+    press(&mut ui, Key::Tab, NONE);
+    press(&mut ui, letter("v"), CTRL);
+    assert_eq!(value.get(), "a b c");
+}
+
+#[test]
+fn tab_cycles_through_visible_controls_and_activates_buttons() {
+    let show = Signal::new(true);
+    let clicks = Rc::new(Cell::new(0));
+    let sink = clicks.clone();
+    let (source, value) = (show.clone(), Signal::new(String::new()));
+    let field = value.clone();
+    let mut ui = mount([
+        button(move || sink.set(sink.get() + 1)),
+        Element::when(move || source.get(), move || input(&field)),
+        Element::label("text", 16., 0, (50., 20.)),
+    ]);
+    let first = ui.root().children()[0].id();
+    let second = ui.root().children()[1].children()[0].id();
+    assert!(!press(&mut ui, Key::Enter, NONE), "nothing is focused yet");
+    press(&mut ui, Key::Tab, SHIFT);
+    assert_eq!(ui.focused(), Some(second));
+    press(&mut ui, Key::Tab, NONE);
+    assert_eq!(ui.focused(), Some(first));
+    press(&mut ui, Key::Enter, NONE);
+    press(&mut ui, Key::Space, NONE);
+    let held = KeyEvent {
+        key: Key::Enter,
+        text: None,
+        modifiers: NONE,
+        repeat: true,
+    };
+    ui.key(held);
+    assert_eq!(clicks.get(), 2, "holding a key presses once");
+    press(&mut ui, Key::Tab, NONE);
+    assert_eq!(ui.focused(), Some(second));
+    show.set(false);
+    ui.prepare().unwrap();
+    assert_eq!(ui.focused(), None);
+    assert!(ui.ime_area().is_none());
+    press(&mut ui, Key::Tab, NONE);
+    press(&mut ui, Key::Tab, NONE);
+    assert_eq!(ui.focused(), Some(first));
+}
+
+#[test]
+fn enter_submits_and_the_handler_can_clear_the_input() {
+    let value = Signal::new(String::new());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (text, sink) = (value.clone(), log.clone());
+    let mut ui = mount([input(&value).on_submit(move || {
+        sink.borrow_mut().push(text.get());
+        text.set(String::new());
+    })]);
+    press(&mut ui, Key::Tab, NONE);
+    for word in ["ab", "cd"] {
+        type_text(&mut ui, word);
+        press(&mut ui, Key::Enter, NONE);
+    }
+    assert_eq!(*log.borrow(), ["ab", "cd"]);
+    assert_eq!(value.get(), "");
+}
+
+#[test]
+fn pointer_places_the_caret_selects_and_moves_focus() {
+    let value = Signal::new("hello world".to_owned());
+    let mut ui = mount([input(&value), button(|| {})]);
+    let field = ui.root().children()[0].bounds();
+    let ok = ui.root().children()[1].bounds();
+    let y = field.y + field.height / 2.;
+    ui.pointer(Move(field.x + 2., y));
+    assert_eq!(ui.cursor(), Cursor::Text);
+    ui.pointer(Press);
+    ui.pointer(Release);
+    type_text(&mut ui, ">");
+    assert_eq!(value.get(), ">hello world");
+    // Drag from the left edge past the right edge to select everything.
+    ui.pointer(Press);
+    ui.pointer(Move(field.x + 500., y));
+    ui.pointer(Release);
+    type_text(&mut ui, "x");
+    assert_eq!(value.get(), "x");
+    ui.pointer(Move(ok.x + 5., ok.y + 5.));
+    assert_eq!(ui.cursor(), Cursor::Pointer);
+    ui.pointer(Press);
+    ui.pointer(Release);
+    assert_eq!(ui.focused(), Some(ui.root().children()[1].id()));
+    ui.pointer(Move(1., 1.));
+    ui.pointer(Press);
+    assert_eq!(ui.focused(), None);
+    assert!(ui.next_frame().is_none(), "no caret, no timer");
+}
+
+#[test]
+fn double_click_selects_a_word() {
+    let value = Signal::new("hello world".to_owned());
+    let mut ui = mount([input(&value)]);
+    let r = ui.root().children()[0].bounds();
+    ui.pointer(Move(r.x + 14., r.y + r.height / 2.));
+    for _ in 0..2 {
+        ui.pointer(Press);
+        ui.pointer(Release);
+    }
+    type_text(&mut ui, "J");
+    assert_eq!(value.get(), "J world");
+}
+
+#[test]
+fn composition_stays_out_of_the_signal_until_it_is_committed() {
+    let (mut ui, value) = editor("ab");
+    ui.ime(ImeEvent::Compose("にほ".into(), Some((6, 6))));
+    ui.prepare().unwrap();
+    assert_eq!(value.get(), "ab");
+    assert!(
+        !press(&mut ui, Key::Backspace, NONE),
+        "the IME owns the keys"
+    );
+    assert!(ui.ime_area().is_some());
+    ui.ime(ImeEvent::Compose(String::new(), None));
+    ui.ime(ImeEvent::Commit("日本".into()));
+    assert_eq!(value.get(), "ab日本");
+    ui.ime(ImeEvent::Compose("x".into(), None));
+    assert!(ui.ime_area().is_some(), "a hidden caret keeps the IME on");
+    ui.window_focus(false);
+    assert!(ui.next_frame().is_none());
+    assert_eq!(value.get(), "ab日本");
+}
+
+#[test]
+fn long_text_scrolls_to_keep_the_caret_visible() {
+    let (mut ui, _) = editor("");
+    let r = ui.root().children()[0].bounds();
+    type_text(&mut ui, &"wide text ".repeat(12));
+    let end = ui.ime_area().unwrap();
+    assert!(end.x > r.x + r.width / 2. && end.x + end.width <= r.x + r.width);
+    press(&mut ui, Key::Home, NONE);
+    let start = ui.ime_area().unwrap();
+    assert!((start.x - r.x - 8.).abs() < 1.);
+}
+
+#[test]
+fn focus_scrolls_the_control_into_view() {
+    let rows: Vec<_> = (0..12).map(|_| button(|| {})).collect();
+    let list = Element::column(rows, 4.)
+        .overflow(Overflow::Hidden, Overflow::Auto)
+        .dimensions(Length::Px(200.), Length::Px(100.));
+    let mut ui = Ui::new(list, 0);
+    ui.layout((400., 300.)).unwrap();
+    let visible = |ui: &Ui, index: usize| {
+        let (view, r) = (ui.root().bounds(), ui.root().children()[index].bounds());
+        r.y >= view.y - 0.01 && r.y + r.height <= view.y + view.height + 0.01
+    };
+    assert!(!visible(&ui, 11));
+    press(&mut ui, Key::Tab, SHIFT);
+    assert!(visible(&ui, 11));
+    press(&mut ui, Key::Tab, NONE);
+    assert!(visible(&ui, 0));
+}

@@ -2,7 +2,7 @@
 
 Fused is a native GUI framework for Rust. Developers describe interfaces in single-file `.fused` components, write application logic in Rust, and style elements with CSS. The application opens a native window and draws its own UI without a WebView, Chromium, JavaScript, or a separate frontend server.
 
-**Project status.** The workspace defines twelve framework crates and four compiled examples under `MIT OR Apache-2.0`. Native rendering and a retained Rust UI with reactive text bindings are available in the workspace. The compiler supports the subset documented below. The remaining syntax and developer commands are design targets. Published 0.0.1 packages are placeholders.
+**Project status.** The workspace defines twelve framework crates and five compiled examples under `MIT OR Apache-2.0`. Native rendering and a retained Rust UI with reactive text bindings are available in the workspace. The compiler supports the subset documented below. The remaining syntax and developer commands are design targets. Published 0.0.1 packages are placeholders.
 
 ## Running the native example
 
@@ -42,7 +42,8 @@ The current implementation accepts the following subset.
 
 - An optional inline script, one root element, and an optional trailing style block. A `div` lays out a centered column by default and accepts `flex-direction: row`, `gap`, and uniform pixel `padding`. Explicit container sizes include padding. Text elements (`h1`, `p`, `span`) accept plain text and Rust expressions in braces. Buttons have static labels and an `onclick={handler}` attribute.
 - Declare state with `let count = state(0_u64);` and computed values with `let doubled = derived(count * 2);`. Reference earlier bindings by name in derived values. A synchronous handler accepts zero or one typed parameter, can call a Rust function or an event callback, and can assign to state with `=`, `+=`, and `-=`. Use simple expressions without local shadowing or macros that capture reactive names.
-- Tag and class selectors apply within the current component. The compiler evaluates CSS with Lightning CSS and emits numeric arguments for the Rust constructors. Supported styles include opaque backgrounds and corner radii on containers and labels, inherited color and font size, automatic, pixel, and percentage dimensions, button radius, and button backgrounds for normal, hover, and active states. Use pixels for font size, gap, uniform padding, and corner radius. The runtime has no CSS parser dependency. `:hover` and `:active` on anything other than a button are errors. A rule that matches no element and a corner radius without a background produce Cargo warnings.
+- `<input bind:value={draft} placeholder="…" onsubmit={add} />` edits a `String` declared with `state()` or `binding()`. The binding is required, and Enter runs `onsubmit`.
+- Tag and class selectors apply within the current component. The compiler evaluates CSS with Lightning CSS and emits numeric arguments for the Rust constructors. Supported styles include opaque backgrounds and corner radii on containers and labels, inherited color and font size, automatic, pixel, and percentage dimensions, button radius, and button backgrounds for normal, hover, and active states. Use pixels for font size, gap, uniform padding, and corner radius. The runtime has no CSS parser dependency. Inputs also accept uniform padding and `border-color`. `:focus` accepts `outline-color` on inputs and buttons and a background on inputs. `:hover` and `:active` on anything other than a button are errors. A rule that matches no element and a corner radius without a background produce Cargo warnings.
 - A line break in template text, together with the indentation around it, becomes one space. Spacing within a line is preserved.
 - `fused.map` starts with the input path. Each subsequent row contains the generated line, input line, and input column, all one-based. This is a statement-level mapping. A single generated statement can contain several expressions. The compiler reports its own errors at source locations. Translating rustc JSON diagnostics through the map remains work for the CLI and LSP.
 
@@ -69,6 +70,16 @@ Button handlers run inside `batch`. Reads see current signal values, and subscri
 A default slot is a reusable factory. Its contents use the parent component’s bindings and styles. Run `cargo run -p fused-slot` to see the slot unmount and remount inside a condition.
 
 The UI thread queues the latest list snapshot and reconciles it during layout or `Application::prepare` before drawing. Rust callers that drive a UI without the window host must invoke this method after structural changes. Reordering moves existing elements, updating row data writes into the retained row signal before other bindings run, and removal drops the subtree. The Rust API `Element::on_mount` runs at first placement and returns a cleanup callback that runs when the element drops.
+
+## Keyboard, focus, and text input
+
+Run `cargo run -p fused-todo` to try the [to-do list](examples/todo/src/App.fused).
+
+Buttons and inputs receive focus in tree order with Tab and Shift+Tab, or with a click. Moving focus scrolls enclosing viewports to show the control. Enter and Space press a focused button. Buttons show a focus ring only after keyboard navigation, and inputs always show one. Rust code can read `Ui::focused` and call `Ui::set_focus`.
+
+An input is one line of text. It supports caret movement by character and word, Home and End, selection with Shift, the mouse, or a double click, the plain-text clipboard, and IME composition. Pasted line breaks become spaces. Edits write to the bound signal immediately, and any other write to the signal replaces the text and moves the caret to the end. Ctrl shortcuts use the key position when the active layout is not Latin. Undo, multi-line text, password fields, and disabled controls are not implemented.
+
+The window host converts winit events into `KeyEvent` and `ImeEvent`, so tests drive the same `Application::key` and `Application::ime` methods. `Ui::with_clipboard` replaces the system clipboard. While an input has focus, `Application::next_frame` schedules a redraw for the blinking caret. Otherwise the event loop sleeps until the next event.
 
 ## Design principles
 

@@ -23,6 +23,9 @@ pub struct Style {
     pub background: Option<u32>,
     pub hover: Option<u32>,
     pub active: Option<u32>,
+    pub focus: Option<u32>,
+    pub outline: Option<u32>,
+    pub border: Option<u32>,
 }
 
 pub struct Rules(Vec<Rule>);
@@ -72,6 +75,9 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
     match (name, state) {
         ("background" | "background-color", "hover") => style.hover = Some(color(v)?),
         ("background" | "background-color", "active") => style.active = Some(color(v)?),
+        ("background" | "background-color", "focus") => style.focus = Some(color(v)?),
+        ("outline-color", "focus") => style.outline = Some(color(v)?),
+        ("border-color", "") => style.border = Some(color(v)?),
         ("background" | "background-color", "") => style.background = Some(color(v)?),
         ("color", "") => style.color = Some(color(v)?),
         ("font-size", "") => style.font = Some(px()?),
@@ -120,7 +126,7 @@ impl Rules {
                 .unwrap_or(key)
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-                || (!state.is_empty() && !matches!(state, "hover" | "active"))
+                || (!state.is_empty() && !matches!(state, "hover" | "active" | "focus"))
                 || !rule.rules.0.is_empty()
                 || !rule.declarations.important_declarations.is_empty()
             {
@@ -206,6 +212,9 @@ impl Rules {
                     background: properties.background.or(style.background),
                     active: properties.active.or(style.active),
                     hover: properties.hover.or(style.hover),
+                    focus: properties.focus.or(style.focus),
+                    outline: properties.outline.or(style.outline),
+                    border: properties.border.or(style.border),
                 };
             }
         }

@@ -1,12 +1,14 @@
 //! Native drawing primitives in logical pixels.
+mod editor;
 mod gpu;
 mod text;
 
+pub use editor::{Edit, Editor, Motion};
 pub use gpu::{RenderError, Renderer};
 pub use text::{Text, Typesetter};
 use vello::{
     Scene,
-    kurbo::{Affine, RoundedRect},
+    kurbo::{Affine, RoundedRect, Stroke},
     peniko::{Color, Fill},
 };
 
@@ -60,6 +62,36 @@ impl Canvas {
         );
         self.scene
             .fill(Fill::NonZero, self.transform, rgb(color), None, &shape);
+    }
+
+    /// Stroke just inside the bounds.
+    pub fn outline(&mut self, bounds: Rect, radius: f32, width: f32, color: u32) {
+        let inset = width / 2.;
+        let shape = RoundedRect::new(
+            (bounds.x + inset).into(),
+            (bounds.y + inset).into(),
+            (bounds.x + bounds.width - inset).into(),
+            (bounds.y + bounds.height - inset).into(),
+            (radius - inset).max(0.) as f64,
+        );
+        self.scene.stroke(
+            &Stroke::new(width.into()),
+            self.transform,
+            rgb(color),
+            None,
+            &shape,
+        );
+    }
+
+    pub fn draw_editor(&mut self, editor: &Editor, x: f32, y: f32, color: u32) {
+        if let Some(layout) = editor.layout() {
+            text::draw_layout(
+                layout,
+                &mut self.scene,
+                self.transform * Affine::translate((x.into(), y.into())),
+                rgb(color),
+            );
+        }
     }
 
     pub fn shape(&mut self, value: &str, size: f32) -> Text {

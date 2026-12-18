@@ -1,0 +1,42 @@
+<script>
+    let items = state(vec![(0_u32, "Try the Tab key".to_owned())]);
+    let next = state(1_u32);
+    let draft = state(String::new());
+
+    fn add() {
+        items = crate::append(items, next, draft);
+        next += 1;
+        draft = String::new();
+    }
+
+    fn remove(id: u32) {
+        items = items.into_iter().filter(|item| item.0 != id).collect();
+    }
+</script>
+
+<div class="page">
+    <h1>To do</h1>
+    <div class="composer">
+        <input bind:value={draft} placeholder="What needs doing?" onsubmit={add} />
+        <button onclick={add}>Add</button>
+    </div>
+    <div class="list">
+        {#each items as item (item.0)}
+            <Item title={item.1} item_id={item.0} onremove={remove} />
+        {/each}
+    </div>
+    <p>{items.len()} left</p>
+</div>
+
+<style>
+    .page { width: 100%; height: 100%; gap: 16px; background: #f4f5f7; color: #1d2330; }
+    h1 { font-size: 28px; }
+    .composer { flex-direction: row; gap: 8px; }
+    input { width: 300px; height: 40px; padding: 10px; border-color: #c6cbd6; border-radius: 8px; }
+    input:focus { outline-color: #3056d3; }
+    button { width: 72px; height: 40px; background: #3056d3; color: white; border-radius: 8px; }
+    button:hover { background: #4468de; }
+    button:active { background: #2445ad; }
+    .list { width: 380px; height: 55%; gap: 8px; overflow-y: auto; }
+    p { font-size: 14px; color: #6a7182; }
+</style>

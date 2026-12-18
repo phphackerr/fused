@@ -13,6 +13,7 @@ Use a recent stable Rust toolchain with Cargo and a desktop session with a wgpu 
 | `cargo run -p fused-reader` | Resize the window, scroll through the article, and expand the harbour note. |
 | `cargo run -p fused-counter` | Click Increment and watch the derived value change. |
 | `cargo run -p fused-tasks` | Toggle a task, reverse the list, then remove another task. The checked state follows the task ID. |
+| `cargo run -p fused-todo` | Type a task and press Enter, then use Tab and Space to remove it without the mouse. |
 | `cargo run -p fused-slot` | Hide and reopen a panel containing parent-supplied content. |
 | `cargo run -p fused --example native` | Compare the counter with its plain Rust implementation. |
 
@@ -39,7 +40,7 @@ Use a recent stable Rust toolchain with Cargo and a desktop session with a wgpu 
 
 Start with the [counter source](examples/counter/src/App.fused). Its [build script](examples/counter/build.rs) compiles the component and its styles before Rust builds the application. The [task list](examples/tasks/src/App.fused) adds typed props, events, slots, two-way bindings, and keyed rows.
 
-The [reader example](examples/reader/src/App.fused) uses automatic text measurement, wrapping, percentage dimensions, and a scrollable panel. Width and height accept `auto`, pixels, or percentages. Controls currently use pointer input. See the [architecture and supported syntax](ARCHITECTURE.md) for implementation details and planned features.
+The [reader example](examples/reader/src/App.fused) uses automatic text measurement, wrapping, percentage dimensions, and a scrollable panel. Width and height accept `auto`, pixels, or percentages. The [to-do list](examples/todo/src/App.fused) binds an input to a string. See the [architecture and supported syntax](ARCHITECTURE.md) for implementation details and planned features.
 
 ## Check a change
 

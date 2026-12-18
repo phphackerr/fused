@@ -1,11 +1,15 @@
-use crate::PointerEvent;
-use fused_renderer::{Canvas, RenderError, Renderer};
-use std::sync::Arc;
+use crate::{
+    ImeEvent, KeyEvent, PointerEvent,
+    keyboard::{modifiers, translate},
+};
+use fused_renderer::{Canvas, Rect, RenderError, Renderer};
+use std::{sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
+    dpi::{LogicalPosition, LogicalSize},
+    event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::ModifiersState,
     window::{CursorIcon, Window, WindowId},
 };
 
@@ -21,7 +25,35 @@ pub enum WindowError {
     Layout(#[from] taffy::TaffyError),
 }
 
+/// Pointer shape requested by the content under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Default,
+    Pointer,
+    Text,
+}
+
 pub trait Application {
+    /// Handle a key press. Return true when a redraw is needed.
+    fn key(&mut self, _event: KeyEvent) -> bool {
+        false
+    }
+    fn ime(&mut self, _event: ImeEvent) -> bool {
+        false
+    }
+    /// Caret bounds while text input is focused. `None` turns the IME off.
+    fn ime_area(&self) -> Option<Rect> {
+        None
+    }
+    /// The window gained or lost keyboard focus.
+    fn window_focus(&mut self, _focused: bool) -> bool {
+        false
+    }
+    /// Request a redraw at a later time, for example to blink a caret.
+    fn next_frame(&self) -> Option<Instant> {
+        None
+    }
     fn scroll(&mut self, _dx: f32, _dy: f32) -> bool {
         false
     }
@@ -35,8 +67,8 @@ pub trait Application {
     fn draw(&mut self, canvas: &mut Canvas);
     /// Return true when the visual state changed.
     fn pointer(&mut self, event: PointerEvent) -> bool;
-    fn pointing(&self) -> bool {
-        false
+    fn cursor(&self) -> Cursor {
+        Cursor::Default
     }
     fn background(&self) -> u32 {
         0xffffff
@@ -49,6 +81,8 @@ struct Host<A> {
     initial: LogicalSize<f64>,
     active: Option<(Arc<Window>, Renderer)>,
     canvas: Canvas,
+    modifiers: ModifiersState,
+    ime: Option<Rect>,
     error: Option<WindowError>,
 }
 
@@ -63,6 +97,8 @@ pub fn run(
         initial: LogicalSize::new(size.0 as f64, size.1 as f64),
         active: None,
         canvas: Canvas::default(),
+        modifiers: ModifiersState::empty(),
+        ime: None,
         error: None,
     };
     EventLoop::new()?.run_app(&mut host)?;
@@ -95,6 +131,7 @@ impl<A: Application> Host<A> {
             }
         }));
         window.set_visible(true);
+        self.ime = None;
         self.active = Some((window, renderer));
         Ok(())
     }
@@ -153,15 +190,55 @@ impl<A: Application> Host<A> {
                 }
                 None
             }
-            WindowEvent::Focused(false) => Some(PointerEvent::Cancel),
+            WindowEvent::Focused(focused) => {
+                if self.app.window_focus(focused) {
+                    window.request_redraw()
+                }
+                (!focused).then_some(PointerEvent::Cancel)
+            }
+            WindowEvent::ModifiersChanged(state) => {
+                self.modifiers = state.state();
+                return Ok(());
+            }
+            // Synthetic presses replay keys held while the window gains focus.
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state.is_pressed() => {
+                if let Some(event) = translate(&event, modifiers(self.modifiers)) {
+                    // Earlier input may have removed the focused element.
+                    self.app.prepare()?;
+                    if self.app.key(event) {
+                        window.request_redraw()
+                    }
+                }
+                None
+            }
+            WindowEvent::Ime(event) => {
+                let event = match event {
+                    Ime::Preedit(text, cursor) => ImeEvent::Compose(text, cursor),
+                    Ime::Commit(text) => ImeEvent::Commit(text),
+                    Ime::Disabled => ImeEvent::Compose(String::new(), None),
+                    Ime::Enabled => return Ok(()),
+                };
+                self.app.prepare()?;
+                if self.app.ime(event) {
+                    window.request_redraw()
+                }
+                None
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
-            } => Some(match state {
-                ElementState::Pressed => PointerEvent::Press,
-                ElementState::Released => PointerEvent::Release,
-            }),
+            } => {
+                self.app.prepare()?;
+                Some(match state {
+                    ElementState::Pressed => PointerEvent::Press,
+                    ElementState::Released => PointerEvent::Release,
+                })
+            }
             _ => return Ok(()),
         };
         if let Some(event) = pointer
@@ -169,11 +246,24 @@ impl<A: Application> Host<A> {
         {
             window.request_redraw()
         }
-        window.set_cursor(if self.app.pointing() {
-            CursorIcon::Pointer
-        } else {
-            CursorIcon::Default
+        window.set_cursor(match self.app.cursor() {
+            Cursor::Default => CursorIcon::Default,
+            Cursor::Pointer => CursorIcon::Pointer,
+            Cursor::Text => CursorIcon::Text,
         });
+        let area = self.app.ime_area();
+        if area != self.ime {
+            if area.is_some() != self.ime.is_some() {
+                window.set_ime_allowed(area.is_some());
+            }
+            if let Some(r) = area {
+                window.set_ime_cursor_area(
+                    LogicalPosition::new(r.x, r.y),
+                    LogicalSize::new(r.width, r.height),
+                );
+            }
+            self.ime = area;
+        }
         Ok(())
     }
 }
@@ -186,6 +276,17 @@ impl<A: Application> ApplicationHandler for Host<A> {
             self.error = Some(e);
             events.exit()
         }
+    }
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if let (StartCause::ResumeTimeReached { .. }, Some((window, _))) = (cause, &self.active) {
+            window.request_redraw()
+        }
+    }
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        events.set_control_flow(match self.app.next_frame() {
+            Some(time) if self.active.is_some() => ControlFlow::WaitUntil(time),
+            _ => ControlFlow::Wait,
+        });
     }
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.app.pointer(PointerEvent::Cancel);

@@ -83,6 +83,50 @@ impl Generator<'_> {
         Ok(())
     }
 
+    pub(super) fn input_element(&self, node: &Node, style: Style) -> Result<TokenStream> {
+        let at = node.offset;
+        let value = node.value.unwrap_or_default();
+        if self.bindings.fields.get(value) != Some(&true) {
+            return Err(Error::at(
+                at,
+                "bind:value requires a String declared with state() or binding()",
+            ));
+        }
+        let value = syn::parse_str::<Ident>(value).map_err(|e| Error::at(at, e.to_string()))?;
+        let size = style.font.unwrap_or(16.);
+        let color = style.color.unwrap_or(0);
+        let (width, height) = (dimension(style.width), dimension(style.height));
+        let background = style.background.unwrap_or(0xffffff);
+        let focus = style.focus.unwrap_or(background);
+        let border = style.border.unwrap_or(0xb8bcc4);
+        let radius = style.radius.unwrap_or(4.);
+        let padding = style.padding.unwrap_or(8.);
+        let placeholder = node.placeholder.map(|text| {
+            let text = join_lines(text);
+            quote!(.placeholder(#text))
+        });
+        let outline = style.outline.map(|color| quote!(.outline(#color)));
+        let submit = match node.submit {
+            Some(name) => {
+                let action =
+                    self.bindings.handlers.get(name).ok_or_else(|| {
+                        Error::at(at, "onsubmit={handler} needs a declared function")
+                    })?;
+                Some(quote!(.on_submit(#action)))
+            }
+            None => None,
+        };
+        Ok(quote!(
+            ::fused::prelude::Element::input(
+                #value.clone(), #size, #color,
+                ::fused::prelude::InputStyle {
+                    background: #background, focus: #focus,
+                    border: #border, radius: #radius, padding: #padding,
+                },
+            ).dimensions(#width, #height) #placeholder #submit #outline
+        ))
+    }
+
     pub(super) fn component(&mut self, node: &Node, parent: Style) -> Result<TokenStream> {
         let component = format_ident!("__Fused{}", node.tag);
         let mut fields = vec![];

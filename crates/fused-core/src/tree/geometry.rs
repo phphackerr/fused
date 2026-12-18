@@ -111,6 +111,16 @@ impl Element {
         }
         match &self.content {
             Content::Label { label, .. } => tree.new_leaf_with_context(style, label.clone()),
+            Content::Input(field) => {
+                let (width, height) = field.natural();
+                if self.width == Length::Auto {
+                    style.size.width = length(width)
+                }
+                if self.height == Length::Auto {
+                    style.size.height = length(height)
+                }
+                tree.new_leaf(style)
+            }
             Content::Custom(_) => tree.new_leaf(style),
             Content::Flex {
                 children,
@@ -176,6 +186,7 @@ impl Element {
             Content::Label { label, .. } => {
                 label.borrow_mut().measure(fonts, Some(layout.size.width));
             }
+            Content::Input(field) => field.follow(self.bounds.width),
             Content::Flex {
                 children, padding, ..
             } => {

@@ -1,5 +1,8 @@
 //! Retained elements laid out in logical pixels.
-use crate::{Application, ButtonState, Canvas, Length, Overflow, PointerEvent, Rect, WindowError};
+use crate::{
+    Application, ButtonState, Canvas, Clipboard, Cursor, ImeEvent, KeyEvent, Length, Overflow,
+    PointerEvent, Rect, WindowError, clipboard::SystemClipboard,
+};
 use fused_reactive::Subscription;
 use std::{
     cell::RefCell,
@@ -8,6 +11,11 @@ use std::{
 };
 
 mod dynamic;
+mod field;
+use field::Field;
+pub use field::InputStyle;
+mod focus;
+use focus::{Focus, Paint};
 mod geometry;
 mod scroll;
 use scroll::Scroll;
@@ -57,6 +65,7 @@ enum Content {
         label: Rc<RefCell<Label>>,
         _subscription: Option<Subscription>,
     },
+    Input(Box<Field>),
     Custom(Painter),
 }
 
@@ -72,6 +81,7 @@ pub struct Element {
     height: Length,
     scroll: Scroll,
     radius: f32,
+    outline: u32,
     content: Content,
     button: Option<Button>,
 }
@@ -94,6 +104,7 @@ impl Element {
             height: Length::Px(height),
             scroll: Scroll::default(),
             radius: 0.,
+            outline: 0x3b82f6,
             content,
             button: None,
         }
@@ -116,6 +127,7 @@ impl Element {
     pub fn text(&self) -> Option<String> {
         match &self.content {
             Content::Label { label, .. } => Some(label.borrow().value.clone()),
+            Content::Input(field) => Some(field.text()),
             _ => None,
         }
     }
@@ -264,26 +276,42 @@ impl Element {
         {
             label.borrow_mut().request = Some(request.clone());
         }
+        if let Content::Input(field) = &self.content {
+            field.connect(request);
+        }
         for child in self.children() {
             child.connect(request);
         }
     }
 
-    fn draw(&self, canvas: &mut Canvas) {
+    fn draw(&self, canvas: &mut Canvas, state: &Paint) {
         if self.hidden() {
             return;
         }
         if self.scroll.clips() || matches!(self.content, Content::Label { .. }) {
             canvas.clipped(self.bounds, self.radius, |canvas| {
-                self.paint_content(canvas);
+                self.paint_content(canvas, state);
                 self.paint_bars(canvas)
             });
         } else {
-            self.paint_content(canvas)
+            self.paint_content(canvas, state)
+        }
+        if let Some(button) = &self.button
+            && state.ring
+            && state.focus == Some(self.id)
+        {
+            let r = self.bounds;
+            let ring = Rect {
+                x: r.x - 4.,
+                y: r.y - 4.,
+                width: r.width + 8.,
+                height: r.height + 8.,
+            };
+            canvas.outline(ring, button.style.radius + 4., 2., self.outline);
         }
     }
 
-    fn paint_content(&self, canvas: &mut Canvas) {
+    fn paint_content(&self, canvas: &mut Canvas, state: &Paint) {
         if let Some(background) = self.background {
             canvas.rounded_rect(self.bounds, self.radius, background);
         }
@@ -293,19 +321,21 @@ impl Element {
         match &self.content {
             Content::Flex { children, .. } => {
                 for c in children {
-                    c.draw(canvas)
+                    c.draw(canvas, state)
                 }
             }
             Content::Label { label, .. } => label.borrow_mut().draw(canvas, self.bounds),
+            Content::Input(field) => {
+                let focused = state.focus == Some(self.id);
+                field.draw(
+                    canvas,
+                    self.bounds,
+                    focused.then_some(self.outline),
+                    state.caret,
+                )
+            }
             Content::Custom(paint) => paint(canvas, self.bounds),
         }
-    }
-
-    fn pointing(&self) -> bool {
-        self.button
-            .as_ref()
-            .is_some_and(|b| b.state.hovered(self.bounds))
-            || self.children().iter().any(Self::pointing)
     }
 
     fn dispatch(&mut self, event: PointerEvent) -> bool {
@@ -336,6 +366,8 @@ impl Element {
 
 /// Native application backed by a retained element tree.
 pub struct Ui {
+    focus: Focus,
+    clipboard: Box<dyn Clipboard>,
     drag: Option<scroll::Drag>,
     pointer_position: Option<(f32, f32)>,
     request: Option<Rc<dyn Fn()>>,
@@ -348,6 +380,8 @@ pub struct Ui {
 impl Ui {
     pub fn new(root: Element, background: u32) -> Self {
         Self {
+            focus: Focus::default(),
+            clipboard: Box::new(SystemClipboard::default()),
             pointer_position: None,
             drag: None,
             root,
@@ -359,6 +393,12 @@ impl Ui {
     }
     pub fn root(&self) -> &Element {
         &self.root
+    }
+
+    /// Replace the system clipboard, for example in tests.
+    pub fn with_clipboard(mut self, clipboard: impl Clipboard + 'static) -> Self {
+        self.clipboard = Box::new(clipboard);
+        self
     }
 }
 
@@ -381,14 +421,31 @@ impl Application for Ui {
     fn prepare(&mut self) -> Result<(), WindowError> {
         if self.root.reconcile()? || self.root.needs_measure() {
             self.place()?
+        } else {
+            self.root.sync_fields(&mut self.fonts)
         }
         Ok(())
     }
     fn draw(&mut self, canvas: &mut Canvas) {
-        self.root.draw(canvas)
+        self.root.draw(canvas, &self.paint_state())
     }
-    fn pointing(&self) -> bool {
-        self.root.pointing()
+    fn cursor(&self) -> Cursor {
+        self.cursor_at_pointer()
+    }
+    fn key(&mut self, event: KeyEvent) -> bool {
+        self.press_key(event)
+    }
+    fn ime(&mut self, event: ImeEvent) -> bool {
+        self.compose(event)
+    }
+    fn ime_area(&self) -> Option<Rect> {
+        self.caret_area()
+    }
+    fn window_focus(&mut self, focused: bool) -> bool {
+        self.activate(focused)
+    }
+    fn next_frame(&self) -> Option<std::time::Instant> {
+        self.next_blink()
     }
     fn pointer(&mut self, event: PointerEvent) -> bool {
         match event {
@@ -399,7 +456,8 @@ impl Application for Ui {
         if self.drag_scrollbar(event) {
             return true;
         }
-        self.root.dispatch(event)
+        let focus = self.focus_pointer(event);
+        self.root.dispatch(event) || focus
     }
 }
 
@@ -409,7 +467,9 @@ impl Ui {
         if let Some(request) = &self.request {
             self.root.connect(request)
         }
+        self.root.sync_fields(&mut self.fonts);
         self.root.layout_tree((width, height), &mut self.fonts)?;
+        self.forget_removed_focus();
         if let Some((x, y)) = self.pointer_position {
             self.root.dispatch(PointerEvent::Move(x, y));
         }

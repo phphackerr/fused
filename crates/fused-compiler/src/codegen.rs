@@ -267,12 +267,25 @@ impl Generator<'_> {
 
     fn expression(&mut self, node: &Node, parent: Style) -> Result<(Ident, usize, TokenStream)> {
         let style = self.rules.resolve(node, parent);
-        if node.tag != "div"
-            && (style.padding.is_some() || style.row.is_some() || style.gap.is_some())
-        {
+        if node.tag != "div" && (style.row.is_some() || style.gap.is_some()) {
             return Err(Error::at(
                 node.offset,
-                "padding, gap and flex-direction require a div",
+                "gap and flex-direction require a div",
+            ));
+        }
+        if !matches!(node.tag, "div" | "input") && style.padding.is_some() {
+            return Err(Error::at(node.offset, "padding requires a div or an input"));
+        }
+        if node.tag != "input" && (style.focus.is_some() || style.border.is_some()) {
+            return Err(Error::at(
+                node.offset,
+                "border-color and a :focus background require an input",
+            ));
+        }
+        if !matches!(node.tag, "input" | "button") && style.outline.is_some() {
+            return Err(Error::at(
+                node.offset,
+                "outline-color requires an input or a button",
             ));
         }
         if node.tag != "button" && (style.hover.is_some() || style.active.is_some()) {
@@ -281,7 +294,7 @@ impl Generator<'_> {
                 format!(":hover and :active require a button, found <{}>", node.tag),
             ));
         }
-        if node.tag != "button"
+        if !matches!(node.tag, "button" | "input")
             && style.background.is_none()
             && style.overflow_x.is_none()
             && style.overflow_y.is_none()
@@ -338,6 +351,8 @@ impl Generator<'_> {
                 code = quote!(#code.overflow(#x,#y));
             }
             quote!(#code.dimensions(#width,#height))
+        } else if node.tag == "input" {
+            self.input_element(node, style)?
         } else {
             let mut reads = Reads::new(&self.bindings);
             let mut pattern = String::new();
@@ -379,11 +394,12 @@ impl Generator<'_> {
                             "button needs onclick={handler} with a declared function",
                         )
                     })?;
+                let outline = style.outline.map(|color| quote!(.outline(#color)));
                 let normal = style.background.unwrap_or(0xe4492b);
                 let hover = style.hover.unwrap_or(normal);
                 let pressed = style.active.unwrap_or(hover);
                 let radius = style.radius.unwrap_or_default();
-                quote!(#element::button(#pattern,#size,#color,(0.,0.),::fused::prelude::ButtonStyle{normal:#normal,hover:#hover,pressed:#pressed,radius:#radius},#action).dimensions(#width,#height))
+                quote!(#element::button(#pattern,#size,#color,(0.,0.),::fused::prelude::ButtonStyle{normal:#normal,hover:#hover,pressed:#pressed,radius:#radius},#action).dimensions(#width,#height) #outline)
             } else {
                 let mut code = if expressions.is_empty() {
                     quote!(#element::label(#pattern,#size,#color,(0.,0.)).dimensions(#width,#height))

@@ -1,0 +1,21 @@
+<script>
+    let title: String = prop();
+    let item_id: u32 = prop();
+    let onremove: u32 = event();
+
+    fn remove() {
+        onremove(item_id);
+    }
+</script>
+
+<div>
+    <p>{title}</p>
+    <button onclick={remove}>Remove</button>
+</div>
+
+<style>
+    div { flex-direction: row; gap: 8px; padding: 8px; width: 364px; background: white; border-radius: 8px; color: #1d2330; }
+    p { width: 252px; }
+    button { width: 84px; height: 32px; font-size: 14px; background: #e9ebf0; color: #3c4456; border-radius: 6px; }
+    button:hover { background: #dde0e8; }
+</style>

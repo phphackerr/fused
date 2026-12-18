@@ -14,6 +14,10 @@ pub struct Node<'a> {
     pub tag: &'a str,
     pub class: Option<&'a str>,
     pub click: Option<&'a str>,
+    /// Signal named by `bind:value` on an input.
+    pub value: Option<&'a str>,
+    pub placeholder: Option<&'a str>,
+    pub submit: Option<&'a str>,
     pub children: Vec<Node<'a>>,
     pub text: Vec<Part<'a>>,
 }
@@ -137,6 +141,9 @@ impl<'a> Cursor<'a> {
                 directive: Some(directive),
                 class: None,
                 click: None,
+                value: None,
+                placeholder: None,
+                submit: None,
                 children: vec![child],
                 text: vec![],
             });
@@ -144,7 +151,12 @@ impl<'a> Cursor<'a> {
         self.expect("<")?;
         let tag = self.name()?;
         let custom = tag.as_bytes()[0].is_ascii_uppercase() && !tag.contains('-');
-        if !custom && !matches!(tag, "div" | "h1" | "p" | "span" | "button" | "slot") {
+        if !custom
+            && !matches!(
+                tag,
+                "div" | "h1" | "p" | "span" | "button" | "input" | "slot"
+            )
+        {
             return Err(Error::at(offset, format!("unsupported element <{tag}>")));
         }
         let mut node = Node {
@@ -154,13 +166,22 @@ impl<'a> Cursor<'a> {
             tag,
             class: None,
             click: None,
+            value: None,
+            placeholder: None,
+            submit: None,
             children: vec![],
             text: vec![],
         };
         loop {
             self.skip();
-            if (custom || tag == "slot") && self.take("/>") {
+            if (custom || matches!(tag, "slot" | "input")) && self.take("/>") {
+                if tag == "input" && node.value.is_none() {
+                    return Err(Error::at(offset, "<input> requires bind:value={signal}"));
+                }
                 return Ok(node);
+            }
+            if tag == "input" && self.rest().starts_with('>') {
+                return Err(Error::at(self.pos, "close <input> with `/>`"));
             }
             if tag == "slot" {
                 return Err(Error::at(offset, "expected <slot />"));
@@ -169,7 +190,7 @@ impl<'a> Cursor<'a> {
                 break;
             }
             let at = self.pos;
-            let bind = custom && self.take("bind:");
+            let bind = (custom || tag == "input") && self.take("bind:");
             let name = self.name()?;
             self.skip();
             self.expect("=")?;
@@ -184,7 +205,23 @@ impl<'a> Cursor<'a> {
                 node.props.push((name, self.rust(false)?.trim(), bind));
                 continue;
             }
+            if bind {
+                if name != "value" || node.value.is_some() {
+                    return Err(Error::at(at, "expected one bind:value on <input>"));
+                }
+                self.expect("{")?;
+                node.value = Some(self.rust(false)?.trim());
+                continue;
+            }
             match name {
+                "placeholder" if tag == "input" && node.placeholder.is_none() => {
+                    self.expect("\"")?;
+                    node.placeholder = Some(self.until("\"")?)
+                }
+                "onsubmit" if tag == "input" && node.submit.is_none() => {
+                    self.expect("{")?;
+                    node.submit = Some(self.rust(false)?.trim())
+                }
                 "class" if node.class.is_none() => {
                     self.expect("\"")?;
                     node.class = Some(self.until("\"")?)
