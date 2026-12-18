@@ -142,6 +142,12 @@ impl Element {
         node.dimensions(Length::Auto, Length::Auto).shrink(0.)
     }
 
+    /// Let clicks anywhere in this container act on its first control.
+    pub fn labelled(mut self) -> Self {
+        self.labels = true;
+        self
+    }
+
     /// State of a checkbox, or `None` for other elements.
     pub fn checked(&self) -> Option<bool> {
         match &self.content {

@@ -82,6 +82,35 @@ impl Element {
         }
     }
 
+    fn first_control(&self) -> Option<&Element> {
+        if self.hidden() {
+            None
+        } else if self.is_control() {
+            Some(self)
+        } else {
+            self.children().iter().find_map(Element::first_control)
+        }
+    }
+
+    /// Whether a visible control, even a disabled one, covers a point.
+    fn covers(&self, point: (f32, f32)) -> bool {
+        if self.hidden() || self.scroll.clips() && !self.bounds.contains(point) {
+            return false;
+        }
+        if self.is_control() {
+            return self.bounds.contains(point);
+        }
+        self.children().iter().any(|child| child.covers(point))
+    }
+
+    /// The control that this label stands for at a point outside controls.
+    pub(super) fn labelled_at(&self, point: (f32, f32)) -> Option<&Element> {
+        if !self.labels || !self.bounds.contains(point) || self.covers(point) {
+            return None;
+        }
+        self.first_control()
+    }
+
     /// Topmost visible control under a point.
     fn control_at(&self, point: (f32, f32)) -> Option<&Element> {
         if self.hidden() || self.scroll.clips() && !self.bounds.contains(point) {
@@ -94,6 +123,10 @@ impl Element {
             .iter()
             .rev()
             .find_map(|child| child.control_at(point))
+            .or_else(|| {
+                self.labelled_at(point)
+                    .filter(|control| control.focusable())
+            })
     }
 }
 
@@ -333,6 +366,16 @@ impl Ui {
         let Some(point) = self.pointer_position else {
             return false;
         };
+        // A click on a label focuses its input and leaves the caret alone.
+        let inside = |node: &Element| node.bounds.contains(point);
+        if !self
+            .focus
+            .id
+            .and_then(|id| self.root.find(id))
+            .is_some_and(inside)
+        {
+            return false;
+        }
         let Some(x) = self.text_offset(point.0) else {
             return false;
         };
@@ -403,8 +446,14 @@ impl Ui {
         }
         match self.pointer_position.and_then(|p| self.root.control_at(p)) {
             Some(node) if node.button.is_some() => Cursor::Pointer,
-            Some(_) => Cursor::Text,
-            None => Cursor::Default,
+            Some(node)
+                if self
+                    .pointer_position
+                    .is_some_and(|p| node.bounds.contains(p)) =>
+            {
+                Cursor::Text
+            }
+            _ => Cursor::Default,
         }
     }
 }

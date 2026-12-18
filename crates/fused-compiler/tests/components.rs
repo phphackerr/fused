@@ -555,3 +555,22 @@ fn checkboxes_and_disabled_controls_are_generated() {
         assert!(error.contains(message), "{body}: {error}");
     }
 }
+
+#[test]
+fn labels_hold_text_next_to_a_control() {
+    let script = "<script>let on=state(false); let n=state(1);</script>";
+    let code = compile_source(&format!(
+        "{script}<label><input type=\"checkbox\" bind:checked={{on}} /> Send {{n}}\n    copies {{#if on}}<p>now</p>{{/if}}</label><style>label {{ gap: 4px; padding: 2px; }}</style>"
+    ))
+    .unwrap();
+    syn::parse_file(&code.rust).unwrap();
+    assert!(code.warnings.is_empty());
+    let rust = code.rust.replace(' ', "");
+    assert!(code.rust.contains("\"Send {} copies\""), "{rust}");
+    assert!(rust.contains("Element::row(["), "{rust}");
+    assert!(rust.contains(".labelled()"), "{rust}");
+    // Text outside labels still needs an element of its own.
+    failure("<div>text</div>");
+    failure("<label>text");
+    failure("<label>x</label><style>label { overflow: hidden; }</style>");
+}

@@ -57,7 +57,7 @@
     <button onclick={borrowed_compound}>borrowed_compound</button>
     <button onclick={load}>load</button>
     <button onclick={load_nested}>load_nested</button>
-    <input class="bound" type="checkbox" bind:checked={agreed} onchange={note} />
+    <label><input type="checkbox" bind:checked={agreed} onchange={note} /> agree {count}</label>
     <input type="checkbox" checked={count % 2 == 1} onchange={tick} disabled={!agreed} />
     <button onclick={tick} disabled={count > 0}>once</button>
     {#if count == 0}<button onclick={chain}>chain</button>{/if}

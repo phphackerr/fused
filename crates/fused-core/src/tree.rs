@@ -112,6 +112,8 @@ pub struct Element {
     button: Option<Button>,
     disabled: Option<Flag>,
     disabled_style: DisabledStyle,
+    /// Clicks on this container act on the first control inside it.
+    labels: bool,
 }
 
 impl Element {
@@ -149,6 +151,7 @@ impl Element {
             button: None,
             disabled: None,
             disabled_style: DisabledStyle::default(),
+            labels: false,
         }
     }
 
@@ -681,6 +684,14 @@ impl Element {
             PointerEvent::Move(x, y) if self.scroll.clips() && !self.bounds.contains((x, y)) => {
                 PointerEvent::Leave
             }
+            // The text of a label counts as the middle of its control.
+            PointerEvent::Move(x, y) => match self.labelled_at((x, y)) {
+                Some(control) => {
+                    let r = control.bounds;
+                    PointerEvent::Move(r.x + r.width / 2., r.y + r.height / 2.)
+                }
+                None => event,
+            },
             _ => event,
         };
         let disabled = self.is_disabled();

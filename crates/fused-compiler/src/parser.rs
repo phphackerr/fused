@@ -32,7 +32,36 @@ pub enum Part<'a> {
     Expr(&'a str),
 }
 
+/// Tag of text written directly inside a label. No CSS selector matches it.
+const TEXT: &str = "#text";
+
+impl<'a> Node<'a> {
+    fn new(tag: &'a str, offset: usize) -> Self {
+        Self {
+            props: vec![],
+            directive: None,
+            offset,
+            tag,
+            class: None,
+            click: None,
+            value: None,
+            placeholder: None,
+            submit: None,
+            checkbox: false,
+            checked: None,
+            change: None,
+            disabled: None,
+            children: vec![],
+            text: vec![],
+        }
+    }
+}
+
 impl Node<'_> {
+    /// Lays out children with flexbox.
+    pub fn is_container(&self) -> bool {
+        matches!(self.tag, "div" | "label")
+    }
     pub fn has_slot(&self) -> bool {
         self.tag == "slot" || self.children.iter().any(Self::has_slot)
     }
@@ -150,6 +179,26 @@ impl<'a> Cursor<'a> {
         ))
     }
 
+    /// Text with `{expressions}` up to the next tag or block.
+    fn text(&mut self, node: &mut Node<'a>) -> Result<()> {
+        while !self.rest().starts_with('<') {
+            if node.tag == TEXT && self.rest().starts_with("{#") {
+                break;
+            }
+            if self.take("{") {
+                node.text.push(Part::Expr(self.rust(false)?))
+            } else {
+                let n = self
+                    .rest()
+                    .find(['<', '{'])
+                    .ok_or_else(|| Error::at(node.offset, "text has no closing tag after it"))?;
+                node.text.push(Part::Static(&self.rest()[..n]));
+                self.pos += n;
+            }
+        }
+        Ok(())
+    }
+
     fn node(&mut self, depth: usize) -> Result<Node<'a>> {
         let offset = self.pos;
         if depth > 128 {
@@ -171,21 +220,9 @@ impl<'a> Cursor<'a> {
             }
             self.expect(&format!("{{/{tag}}}"))?;
             return Ok(Node {
-                offset,
-                tag,
-                props: vec![],
                 directive: Some(directive),
-                class: None,
-                click: None,
-                value: None,
-                placeholder: None,
-                submit: None,
-                checkbox: false,
-                checked: None,
-                change: None,
-                disabled: None,
                 children,
-                text: vec![],
+                ..Node::new(tag, offset)
             });
         }
         self.expect("<")?;
@@ -194,28 +231,12 @@ impl<'a> Cursor<'a> {
         if !custom
             && !matches!(
                 tag,
-                "div" | "h1" | "p" | "span" | "button" | "input" | "slot"
+                "div" | "label" | "h1" | "p" | "span" | "button" | "input" | "slot"
             )
         {
             return Err(Error::at(offset, format!("unsupported element <{tag}>")));
         }
-        let mut node = Node {
-            props: vec![],
-            directive: None,
-            offset,
-            tag,
-            class: None,
-            click: None,
-            value: None,
-            placeholder: None,
-            submit: None,
-            checkbox: false,
-            checked: None,
-            change: None,
-            disabled: None,
-            children: vec![],
-            text: vec![],
-        };
+        let mut node = Node::new(tag, offset);
         loop {
             self.skip();
             if (custom || matches!(tag, "slot" | "input")) && self.take("/>") {
@@ -320,25 +341,21 @@ impl<'a> Cursor<'a> {
                 }
             }
         }
-        if tag == "div" || custom {
+        if matches!(tag, "div" | "label") || custom {
             self.skip();
             while !self.rest().starts_with("</") {
+                if tag == "label" && !self.rest().starts_with('<') && !self.rest().starts_with("{#")
+                {
+                    let mut text = Node::new(TEXT, self.pos);
+                    self.text(&mut text)?;
+                    node.children.push(text);
+                    continue;
+                }
                 node.children.push(self.node(depth + 1)?);
                 self.skip();
             }
         } else {
-            while !self.rest().starts_with('<') {
-                if self.take("{") {
-                    node.text.push(Part::Expr(self.rust(false)?))
-                } else {
-                    let n = self
-                        .rest()
-                        .find(['<', '{'])
-                        .ok_or_else(|| Error::at(offset, format!("unclosed <{tag}>")))?;
-                    node.text.push(Part::Static(&self.rest()[..n]));
-                    self.pos += n;
-                }
-            }
+            self.text(&mut node)?;
         }
         self.expect(&format!("</{tag}>"))?;
         Ok(node)

@@ -105,7 +105,7 @@ mod tests {
             .children()
             .iter()
             // "Loading…" takes the place of the rows at first.
-            .filter_map(|row| row.children().get(1)?.text())
+            .filter_map(|row| row.children().first()?.children().get(1)?.text())
             .collect()
     }
 

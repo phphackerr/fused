@@ -15,8 +15,10 @@
 </script>
 
 <div>
-    <input type="checkbox" checked={done} onchange={toggle} />
-    <p>{title}</p>
+    <label>
+        <input type="checkbox" checked={done} onchange={toggle} />
+        <p>{title}</p>
+    </label>
     <button onclick={remove}>Remove</button>
 </div>
 

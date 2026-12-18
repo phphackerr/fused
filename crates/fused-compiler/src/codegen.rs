@@ -391,8 +391,8 @@ impl Generator<'_> {
     fn expression(&mut self, node: &Node, parent: Style) -> Result<(Ident, usize, TokenStream)> {
         let style = self.rules.resolve(node, parent.clone());
         let container_only = |set: bool, what: &str| {
-            (node.tag != "div" && set)
-                .then(|| Error::at(node.offset, format!("{what} requires a div")))
+            (!node.is_container() && set)
+                .then(|| Error::at(node.offset, format!("{what} requires a div or a label")))
         };
         if let Some(error) = container_only(
             style.row.is_some()
@@ -405,20 +405,20 @@ impl Generator<'_> {
         ) {
             return Err(error);
         }
-        if node.tag != "div" && (style.align.is_some() || style.justify.is_some()) {
+        if !node.is_container() && (style.align.is_some() || style.justify.is_some()) {
             return Err(Error::at(
                 node.offset,
-                "align-items and justify-content require a div",
+                "align-items and justify-content require a div or a label",
             ));
         }
         let text_input = node.tag == "input" && !node.checkbox;
-        if !(node.tag == "div" || text_input) && style.padding.any() {
+        if !(node.is_container() || text_input) && style.padding.any() {
             return Err(Error::at(
                 node.offset,
-                "padding requires a div or a text input",
+                "padding requires a div, a label or a text input",
             ));
         }
-        if matches!(node.tag, "div" | "input")
+        if (node.is_container() || node.tag == "input")
             && (style.text_align.is_some()
                 || style.font_weight.is_some()
                 || style.font_family.is_some()
@@ -505,14 +505,16 @@ impl Generator<'_> {
             quote!((__fused_slot)())
         } else if node.tag.as_bytes()[0].is_ascii_uppercase() {
             self.component(node, parent)?
-        } else if node.tag == "div" {
+        } else if node.is_container() {
+            let label = node.tag == "label";
             let children = node
                 .children
                 .iter()
                 .map(|child| self.node(child, style.clone()))
                 .collect::<Result<Vec<_>>>()?;
-            let gap = style.gap.unwrap_or_default();
-            let group = if style.row == Some(true) {
+            // A label is a row with a small gap, like a box next to its text.
+            let gap = style.gap.unwrap_or(if label { 8. } else { 0. });
+            let group = if style.row.unwrap_or(label) {
                 quote!(row)
             } else {
                 quote!(column)
@@ -552,7 +554,8 @@ impl Generator<'_> {
                 let y = overflow(style.overflow_y);
                 code = quote!(#code.overflow(#x,#y));
             }
-            quote!(#code.dimensions(#width,#height))
+            let label = label.then(|| quote!(.labelled()));
+            quote!(#code.dimensions(#width,#height) #label)
         } else if node.checkbox {
             self.checkbox(node, &style)?
         } else if node.tag == "input" {

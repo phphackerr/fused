@@ -283,3 +283,71 @@ fn a_value_from_the_application_clears_the_history() {
     assert!(!undo(&mut ui));
     assert_eq!(value.get(), "");
 }
+
+fn click(ui: &mut Ui, (x, y): (f32, f32)) {
+    ui.pointer(Move(x, y));
+    ui.pointer(Press);
+    ui.pointer(Release);
+}
+
+#[test]
+fn a_label_acts_on_its_first_control() {
+    let value = Signal::new(false);
+    let off = Signal::new(false);
+    let clicks = Rc::new(Cell::new(0));
+    let read = off.clone();
+    let text = || Element::label("text", 16., 0, (60., 30.));
+    let mut ui = mount([
+        Element::row(
+            [
+                checkbox(&value).disabled(move || read.get()),
+                text(),
+                button(&clicks),
+            ],
+            8.,
+        )
+        .labelled(),
+        text(),
+    ]);
+    let label = &ui.root().children()[0];
+    let target = label.children()[0].id();
+    let r = label.children()[1].bounds();
+    let point = (r.x + 5., r.y + 5.);
+    let r = label.children()[2].bounds();
+    let other = (r.x + 5., r.y + 5.);
+    click(&mut ui, point);
+    assert!(value.get());
+    assert_eq!(ui.focused(), Some(target));
+    assert_eq!(ui.cursor(), Cursor::Pointer);
+    // The second control answers for itself.
+    click(&mut ui, other);
+    assert_eq!((value.get(), clicks.get()), (true, 1));
+    // A press on the text must end on the same label.
+    ui.pointer(Move(point.0, point.1));
+    ui.pointer(Press);
+    ui.pointer(Move(1., 1.));
+    ui.pointer(Release);
+    assert!(value.get());
+    off.set(true);
+    click(&mut ui, point);
+    assert!(value.get());
+    assert_eq!((ui.cursor(), ui.focused()), (Cursor::Default, None));
+}
+
+#[test]
+fn a_label_focuses_an_input_without_moving_the_caret() {
+    let value = Signal::new("abc".to_owned());
+    let mut ui = mount([Element::column(
+        [Element::label("Name", 16., 0, (60., 30.)), input(&value)],
+        4.,
+    )
+    .labelled()]);
+    let label = &ui.root().children()[0];
+    let (r, target) = (label.children()[0].bounds(), label.children()[1].id());
+    click(&mut ui, (r.x + 1., r.y + 1.));
+    assert_eq!(ui.focused(), Some(target));
+    assert_eq!(ui.cursor(), Cursor::Default);
+    ui.pointer(Move(r.x + 50., r.y + 1.));
+    type_text(&mut ui, "d");
+    assert_eq!(value.get(), "abcd");
+}

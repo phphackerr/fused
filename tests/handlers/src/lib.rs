@@ -156,8 +156,13 @@ fn chain() {
 #[test]
 fn controls() {
     fn boxes(ui: &Ui) -> Vec<&Element> {
-        let children = ui.root().children().iter();
-        children.filter(|c| c.checked().is_some()).collect()
+        fn visit<'a>(element: &'a Element, out: &mut Vec<&'a Element>) {
+            out.extend(element.checked().is_some().then_some(element));
+            element.children().iter().for_each(|c| visit(c, out));
+        }
+        let mut found = vec![];
+        visit(ui.root(), &mut found);
+        found
     }
     fn toggle(ui: &mut Ui, index: usize) {
         let bounds = boxes(ui)[index].bounds();
@@ -170,7 +175,7 @@ fn controls() {
     ui.layout((800., 2000.)).unwrap();
     toggle(&mut ui, 1);
     assert_eq!(boxes(&ui)[1].checked(), Some(false), "disabled at first");
-    toggle(&mut ui, 0);
+    click(&mut ui, "agree 0");
     wait_for(&mut ui, "[1, 2] 0 \"true true\" (1, \"t\") None");
     toggle(&mut ui, 1);
     assert_eq!(boxes(&ui)[1].checked(), Some(true));
