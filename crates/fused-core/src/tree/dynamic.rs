@@ -79,6 +79,29 @@ impl Element {
         build: impl Fn(Signal<T>) -> Element + 'static,
         gap: f32,
     ) -> Self {
+        Self::keyed_impl(read, key, build, gap, None)
+    }
+
+    /// Like [`Element::keyed`], but shows `empty` instead of rows while the
+    /// source list is empty. The placeholder occupies the same slot, so the
+    /// tree depth does not change between the two states.
+    pub fn keyed_else<T: PartialEq + 'static, K: Ord + Clone + 'static>(
+        read: impl Fn() -> Vec<T> + 'static,
+        key: impl Fn(&T) -> K + 'static,
+        build: impl Fn(Signal<T>) -> Element + 'static,
+        gap: f32,
+        empty: impl Fn() -> Element + 'static,
+    ) -> Self {
+        Self::keyed_impl(read, key, build, gap, Some(Box::new(empty)))
+    }
+
+    fn keyed_impl<T: PartialEq + 'static, K: Ord + Clone + 'static>(
+        read: impl Fn() -> Vec<T> + 'static,
+        key: impl Fn(&T) -> K + 'static,
+        build: impl Fn(Signal<T>) -> Element + 'static,
+        gap: f32,
+        empty: Option<Box<dyn Fn() -> Element>>,
+    ) -> Self {
         struct Row<T, K> {
             key: K,
             signal: Signal<T>,
@@ -89,11 +112,17 @@ impl Element {
             // Items of surviving rows were already delivered to their signals.
             pending: Option<Vec<(K, Option<T>)>>,
             initial: bool,
+            // Present while the `empty` placeholder occupies the slot instead
+            // of rows; its scope keeps parent retirement working.
+            empty_scope: Option<Rc<RowScope>>,
+            showing_empty: bool,
         }
         let shared = Rc::new(RefCell::new(Shared::<T, K> {
             rows: Vec::new(),
             pending: None,
             initial: true,
+            empty_scope: None,
+            showing_empty: false,
         }));
         let wake: Wake = Rc::default();
         let scopes: Scopes = Default::default();
@@ -149,6 +178,33 @@ impl Element {
                     let Some(snapshot) = shared.pending.take() else {
                         return Ok(false);
                     };
+                    if snapshot.is_empty()
+                        && let Some(empty) = &empty
+                    {
+                        if shared.showing_empty {
+                            return Ok(false);
+                        }
+                        for row in shared.rows.drain(..) {
+                            row.scope.retire();
+                        }
+                        children.clear();
+                        let child = empty();
+                        let mut scope = RowScope::default();
+                        scope.collect(&child);
+                        let scope = Rc::new(scope);
+                        *mounted.borrow_mut() = vec![scope.clone()];
+                        shared.empty_scope = Some(scope);
+                        shared.showing_empty = true;
+                        children.push(child);
+                        return Ok(true);
+                    }
+                    if !snapshot.is_empty() && shared.showing_empty {
+                        if let Some(scope) = shared.empty_scope.take() {
+                            scope.retire();
+                        }
+                        children.clear();
+                        shared.showing_empty = false;
+                    }
                     let changed = std::mem::take(&mut shared.initial)
                         || shared.rows.iter().any(|r| r.scope.retired.get())
                         || !snapshot
@@ -206,6 +262,81 @@ impl Element {
         )
     }
 
+    /// Show one of two branches, swapping whole subtrees when `test` flips.
+    /// Branch factories run lazily on each swap, so branch-local state resets
+    /// when the other branch shows.
+    pub fn either(
+        test: impl Fn() -> bool + 'static,
+        yes: impl Fn() -> Element + 'static,
+        no: impl Fn() -> Element + 'static,
+    ) -> Self {
+        struct Shared {
+            branch: bool,
+            pending: bool,
+        }
+        let shared = Rc::new(RefCell::new(Shared {
+            branch: false,
+            pending: true,
+        }));
+        let wake: Wake = Rc::default();
+        let scopes: Scopes = Default::default();
+        let mounted = scopes.clone();
+        let watch = Subscription::structural({
+            let shared = shared.clone();
+            let wake = wake.clone();
+            let mounted = mounted.clone();
+            move || {
+                let branch = test();
+                let flipped = {
+                    let mut shared = shared.borrow_mut();
+                    if shared.branch == branch {
+                        false
+                    } else {
+                        shared.branch = branch;
+                        shared.pending = true;
+                        true
+                    }
+                };
+                // Retire the displayed branch's subscriptions as soon as the
+                // test flips, before ordinary effects see the stale snapshot.
+                if flipped {
+                    for scope in mounted.borrow().iter() {
+                        scope.retire();
+                    }
+                }
+                let request = wake.borrow().clone();
+                if let Some(request) = request {
+                    request()
+                }
+            }
+        });
+        let mut group = Self::column([], 0.);
+        group.dynamic = Some(Box::new(Dynamic {
+            refresh: Box::new(move |children: &mut Vec<Element>| {
+                fused_reactive::batch(|| {
+                    let mut shared = shared.borrow_mut();
+                    if !shared.pending {
+                        return Ok(false);
+                    }
+                    shared.pending = false;
+                    let branch = shared.branch;
+                    children.clear();
+                    *mounted.borrow_mut() = Vec::new();
+                    let child = if branch { yes() } else { no() };
+                    let mut scope = RowScope::default();
+                    scope.collect(&child);
+                    *mounted.borrow_mut() = vec![Rc::new(scope)];
+                    children.push(child);
+                    Ok(true)
+                })
+            }),
+            wake,
+            watch,
+            scopes,
+        }));
+        group
+    }
+
     pub(super) fn reconcile(&mut self) -> Result<bool, super::WindowError> {
         let Content::Flex { children, .. } = &mut self.content else {
             return Ok(false);
@@ -222,6 +353,6 @@ impl Element {
     }
 
     pub(super) fn hidden(&self) -> bool {
-        self.dynamic.is_some() && self.children().is_empty()
+        self.display_none || (self.dynamic.is_some() && self.children().is_empty())
     }
 }

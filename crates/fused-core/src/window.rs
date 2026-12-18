@@ -101,7 +101,9 @@ pub fn run(
         ime: None,
         error: None,
     };
-    EventLoop::new()?.run_app(&mut host)?;
+    let events = EventLoop::<()>::with_user_event().build()?;
+    crate::task::set_proxy(events.create_proxy());
+    events.run_app(&mut host)?;
     host.error.map_or(Ok(()), Err)
 }
 
@@ -287,6 +289,13 @@ impl<A: Application> ApplicationHandler for Host<A> {
             Some(time) if self.active.is_some() => ControlFlow::WaitUntil(time),
             _ => ControlFlow::Wait,
         });
+    }
+    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        if crate::task::drain()
+            && let Some((window, _)) = &self.active
+        {
+            window.request_redraw();
+        }
     }
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.app.pointer(PointerEvent::Cancel);

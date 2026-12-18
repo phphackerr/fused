@@ -40,10 +40,15 @@ Run `cargo run -p fused-counter` to build [App.fused](examples/counter/src/App.f
 
 The current implementation accepts the following subset.
 
-- An optional inline script, one root element, and an optional trailing style block. A `div` lays out a centered column by default and accepts `flex-direction: row`, `gap`, and uniform pixel `padding`. Explicit container sizes include padding. Text elements (`h1`, `p`, `span`) accept plain text and Rust expressions in braces. Buttons have static labels and an `onclick={handler}` attribute.
-- Declare state with `let count = state(0_u64);` and computed values with `let doubled = derived(count * 2);`. Reference earlier bindings by name in derived values. A synchronous handler accepts zero or one typed parameter, can call a Rust function or an event callback, and can assign to state with `=`, `+=`, and `-=`. Use simple expressions without local shadowing or macros that capture reactive names.
+- An optional inline script, one root element, and an optional trailing style block. A `div` lays out a centered column by default and accepts the flexbox properties listed below. Explicit sizes include padding and borders. Text elements (`h1`, `p`, `span`) accept plain text and Rust expressions in braces. Buttons have static labels and an `onclick={handler}` attribute.
+- Declare state with `let count = state(0_u64);` and computed values with `let doubled = derived(count * 2);`. Reference earlier bindings by name in derived values. A synchronous handler accepts zero or one typed parameter and contains ordinary Rust. See [Handlers and background work](#handlers-and-background-work).
 - `<input bind:value={draft} placeholder="…" onsubmit={add} />` edits a `String` declared with `state()` or `binding()`. The binding is required, and Enter runs `onsubmit`.
-- Tag and class selectors apply within the current component. The compiler evaluates CSS with Lightning CSS and emits numeric arguments for the Rust constructors. Supported styles include opaque backgrounds and corner radii on containers and labels, inherited color and font size, automatic, pixel, and percentage dimensions, button radius, and button backgrounds for normal, hover, and active states. Use pixels for font size, gap, uniform padding, and corner radius. The runtime has no CSS parser dependency. Inputs also accept uniform padding and `border-color`. `:focus` accepts `outline-color` on inputs and buttons and a background on inputs. `:hover` and `:active` on anything other than a button are errors. A rule that matches no element and a corner radius without a background produce Cargo warnings.
+- Tag and class selectors apply within the current component. The compiler evaluates CSS with Lightning CSS and emits numeric arguments for the Rust constructors. Colors are opaque. Lengths use pixels. Dimensions, margins, and `flex-basis` also accept percentages and `auto`. The runtime has no CSS parser dependency. Later rules override earlier ones property by property, and class rules override tag rules.
+  - Every element: `width`, `height`, their `min-` and `max-` forms, `margin`, `flex`, `align-self`, `aspect-ratio`, `display: none`, `background`, `border-radius`, `border`, and `outline`. Only `solid` and `none` line styles exist. A border needs a width or a style, and takes the text color by default. Edges with different borders ignore the corner radius.
+  - Containers: `flex-direction`, `flex-wrap`, `gap`, `padding`, `align-items`, `align-content`, `justify-content`, and `overflow`. Children are centered by default.
+  - Text elements and buttons: `font-family`, `font-weight`, `line-height`, `letter-spacing`, `text-align`, `text-decoration`, and `white-space`. Text starts at the left edge, and button labels are centered. `color` and `font-size` are inherited.
+  - Inputs: `padding` and one `border` shared by all sides.
+- `:focus` accepts `outline-color` on inputs and buttons and a background on inputs. `:hover` and `:active` on anything other than a button are errors. A rule that matches no element and a corner radius without a background produce Cargo warnings.
 - A line break in template text, together with the indentation around it, becomes one space. Spacing within a line is preserved.
 - `fused.map` starts with the input path. Each subsequent row contains the generated line, input line, and input column, all one-based. This is a statement-level mapping. A single generated statement can contain several expressions. The compiler reports its own errors at source locations. Translating rustc JSON diagnostics through the map remains work for the CLI and LSP.
 
@@ -63,13 +68,47 @@ The build script resolves a capitalized tag such as `<Task />` to a sibling `Tas
 | `let onremove: u32 = event();` | `onremove={remove}` | Invoke `onremove(task_id)` to pass a typed ID to the parent |
 | `<slot />` | Children inside `<Controls>…</Controls>` | One required default slot built in the parent scope |
 
-Use `{#if show}…{/if}` for a conditional subtree and `{#each tasks as task (task.0)}…{/each}` for a keyed vector. Each block accepts a single child. Use a div to group siblings. Keys must be unique and ordered. The key expression receives a reference to the item and returns an owned key. A duplicate key rejects that snapshot and emits a diagnostic. The latest valid snapshot stays in effect. Named slots, else branches and optional prop defaults are still design targets.
+Use `{#if show}…{/if}` for a conditional subtree and `{#each tasks as task (task.0)}…{/each}` for a keyed vector. Each block accepts a single child. Use a div to group siblings. Keys must be unique and ordered. The key expression receives a reference to the item and returns an owned key. A duplicate key rejects that snapshot and emits a diagnostic. The latest valid snapshot stays in effect. Add `{:else}` before the closing tag to show another child when the condition is false or the list is empty. Named slots and optional prop defaults are still design targets.
 
 Button handlers run inside `batch`. Reads see current signal values, and subscriptions run after the outermost batch finishes. Outside a batch, individual writes deliver notifications immediately. Structural watchers run in mount order before text subscriptions, so a removed parent retires its descendants before they read invalid state. A key removed and reintroduced in separate flushes gets a fresh instance even if both writes precede the next frame.
 
 A default slot is a reusable factory. Its contents use the parent component’s bindings and styles. Run `cargo run -p fused-slot` to see the slot unmount and remount inside a condition.
 
 The UI thread queues the latest list snapshot and reconciles it during layout or `Application::prepare` before drawing. Rust callers that drive a UI without the window host must invoke this method after structural changes. Reordering moves existing elements, updating row data writes into the retained row signal before other bindings run, and removal drops the subtree. The Rust API `Element::on_mount` runs at first placement and returns a cleanup callback that runs when the element drops.
+
+## Handlers and background work
+
+```svelte
+<script>
+    let items = state(Vec::<String>::new());
+    let draft = state(String::new());
+
+    fn init() {
+        spawn(|| std::fs::read_to_string("items.txt")).then(move |result| {
+            if let Ok(Ok(text)) = result {
+                items = text.lines().map(str::to_owned).collect();
+            }
+        });
+    }
+
+    fn add() {
+        if draft.trim().is_empty() { return; }
+        items.push(draft.trim().to_owned());
+        draft = String::new();
+    }
+</script>
+```
+
+The compiler rewrites each mention of state in a handler body.
+
+- A read becomes `get()`, and `items = value` becomes `set(value)`. Assignments to a part, such as `items[0].done = true`, and compound assignments become `update`.
+- Standard mutating methods such as `push`, `pop`, and `insert` run inside `update`. Other methods go through `Signal::guard`. A guard reads a snapshot, so a handler can write to a collection while it iterates over it. The first mutable call copies the value. If the same state is also written before that call finishes, the handler panics instead of losing a write. Split such an expression into two statements.
+- A local variable with the same name shadows state until its block ends.
+- State works inside `format!`, `println!`, `assert!`, `vec!`, `matches!`, and related standard macros, including inline `{name}` captures. Other macros receive the `Signal` itself.
+
+`fn init()` runs once when the component is built. `spawn(work)` runs a closure on a new thread. `then` runs a callback on the UI thread with `Ok(value)`, or `Err(message)` if the work panicked. The callback runs inside `batch` and can write to state or start more work. Pass plain values such as `path.get()` to the thread, because signals cannot leave the UI thread.
+
+The crate in [tests/handlers](tests/handlers/src/App.fused) compiles and clicks through these cases.
 
 ## Keyboard, focus, and text input
 
@@ -299,7 +338,7 @@ Each component instance and dynamic branch owns its subscriptions and handlers. 
 
 Inside `<script>`, the compiler can recognize `state` and `derived` declarations, simple assignments, and handlers that access instance state. A nested Rust `fn` cannot capture local variables, so a handler that references `count` needs to become a closure or method.
 
-Mutations through `&mut`, method calls, macros, and asynchronous code need an explicit API. For example, `users.update(|items| items.push(user))` tells the runtime when the collection changes. Unsupported assignments should produce clear diagnostics. We need to define the exact transformations before stabilizing the language.
+Mutable borrows, method calls, and well-known macros follow the rules in [Handlers and background work](#handlers-and-background-work). Asynchronous handlers and custom macros still need an explicit design.
 
 ## Components and templates
 

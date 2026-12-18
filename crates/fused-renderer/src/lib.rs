@@ -5,7 +5,8 @@ mod text;
 
 pub use editor::{Edit, Editor, Motion};
 pub use gpu::{RenderError, Renderer};
-pub use text::{Text, Typesetter};
+pub use parley::{Alignment, LineHeight};
+pub use text::{Text, TextFace, Typesetter};
 use vello::{
     Scene,
     kurbo::{Affine, RoundedRect, Stroke},
@@ -95,7 +96,7 @@ impl Canvas {
     }
 
     pub fn shape(&mut self, value: &str, size: f32) -> Text {
-        self.text.shape(value, size)
+        self.text.shape(value, &text::TextFace::new(size))
     }
 
     /// Clip a subtree in the same logical coordinate space as its contents.
@@ -110,7 +111,8 @@ impl Canvas {
             (bounds.y + bounds.height).into(),
             radius as f64,
         );
-        self.scene.push_clip_layer(self.transform, &shape);
+        self.scene
+            .push_clip_layer(Fill::NonZero, self.transform, &shape);
         draw(self);
         self.scene.pop_layer();
     }

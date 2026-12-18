@@ -1,7 +1,8 @@
 //! Retained elements laid out in logical pixels.
 use crate::{
-    Application, ButtonState, Canvas, Clipboard, Cursor, ImeEvent, KeyEvent, Length, Overflow,
-    PointerEvent, Rect, WindowError, clipboard::SystemClipboard,
+    Application, ButtonState, Canvas, Clipboard, Cursor, Distribution, ImeEvent, KeyEvent, Leading,
+    Length, Overflow, Placement, PointerEvent, Rect, TextAlign, WindowError, Wrap,
+    clipboard::SystemClipboard,
 };
 use fused_reactive::Subscription;
 use std::{
@@ -57,9 +58,15 @@ type Painter = Box<dyn Fn(&mut Canvas, Rect)>;
 enum Content {
     Flex {
         children: Vec<Element>,
-        gap: f32,
+        /// (column, row) gaps in logical pixels.
+        gap: (f32, f32),
         row: bool,
-        padding: f32,
+        /// Top, right, bottom, left in logical pixels.
+        padding: [f32; 4],
+        align_items: Option<Placement>,
+        justify_content: Option<Distribution>,
+        align_content: Option<Distribution>,
+        wrap: Wrap,
     },
     Label {
         label: Rc<RefCell<Label>>,
@@ -82,6 +89,20 @@ pub struct Element {
     scroll: Scroll,
     radius: f32,
     outline: u32,
+    grow: f32,
+    /// Top, right, bottom, left margins.
+    margin: [Length; 4],
+    min_size: (Length, Length),
+    max_size: (Length, Length),
+    aspect: Option<f32>,
+    shrink: Option<f32>,
+    basis: Option<Length>,
+    align_self: Option<Placement>,
+    display_none: bool,
+    /// Per-side borders as (width, color); `None` leaves an edge unpainted.
+    borders: [Option<(f32, u32)>; 4],
+    /// Always-on outline drawn outside the bounds: (width, color).
+    outline_box: Option<(f32, u32)>,
     content: Content,
     button: Option<Button>,
 }
@@ -105,6 +126,18 @@ impl Element {
             scroll: Scroll::default(),
             radius: 0.,
             outline: 0x3b82f6,
+            grow: 0.,
+            // Auto margins absorb free space; zero is the CSS initial value.
+            margin: [Length::Px(0.); 4],
+            min_size: (Length::Auto, Length::Auto),
+            max_size: (Length::Auto, Length::Auto),
+            aspect: None,
+            shrink: None,
+            basis: None,
+            align_self: None,
+            display_none: false,
+            borders: [None; 4],
+            outline_box: None,
             content,
             button: None,
         }
@@ -187,9 +220,13 @@ impl Element {
         let group = Self::new(
             Content::Flex {
                 children,
-                gap,
+                gap: (gap, gap),
                 row,
-                padding: 0.,
+                padding: [0.; 4],
+                align_items: None,
+                justify_content: None,
+                align_content: None,
+                wrap: Wrap::NoWrap,
             },
             0.,
             0.,
@@ -199,10 +236,201 @@ impl Element {
     }
 
     /// Uniform logical-pixel padding inside a flex container.
-    pub fn padded(mut self, amount: f32) -> Self {
+    pub fn padded(self, amount: f32) -> Self {
+        self.padded_sides(amount, amount, amount, amount)
+    }
+
+    /// Per-side padding inside a flex container: top, right, bottom, left.
+    pub fn padded_sides(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
         if let Content::Flex { padding, .. } = &mut self.content {
-            *padding = amount.max(0.);
+            *padding = [top.max(0.), right.max(0.), bottom.max(0.), left.max(0.)];
         }
+        self
+    }
+
+    /// Cross-axis placement of children in a flex container.
+    pub fn align_items(mut self, align: Placement) -> Self {
+        if let Content::Flex { align_items, .. } = &mut self.content {
+            *align_items = Some(align);
+        }
+        self
+    }
+
+    /// Main-axis placement of children in a flex container.
+    pub fn justify_content(mut self, justify: Distribution) -> Self {
+        if let Content::Flex {
+            justify_content, ..
+        } = &mut self.content
+        {
+            *justify_content = Some(justify);
+        }
+        self
+    }
+
+    /// Distribution of wrapped lines in a flex container.
+    pub fn align_content(mut self, align: Distribution) -> Self {
+        if let Content::Flex { align_content, .. } = &mut self.content {
+            *align_content = Some(align);
+        }
+        self
+    }
+
+    /// Whether this flex container's lines wrap.
+    pub fn flex_wrap(mut self, wrap: Wrap) -> Self {
+        if let Content::Flex { wrap: w, .. } = &mut self.content {
+            *w = wrap;
+        }
+        self
+    }
+
+    /// Independent column (horizontal) and row (vertical) gaps.
+    pub fn gap_axes(mut self, column: f32, row: f32) -> Self {
+        if let Content::Flex { gap, .. } = &mut self.content {
+            *gap = (column.max(0.), row.max(0.));
+        }
+        self
+    }
+
+    /// How much this element grows to fill spare main-axis space.
+    pub fn grow(mut self, grow: f32) -> Self {
+        self.grow = grow.max(0.);
+        self
+    }
+
+    /// How much this element shrinks when the container overflows.
+    pub fn shrink(mut self, shrink: f32) -> Self {
+        self.shrink = Some(shrink.max(0.));
+        self
+    }
+
+    /// Initial main-axis size used by flex layout.
+    pub fn flex_basis(mut self, basis: Length) -> Self {
+        self.basis = Some(basis);
+        self
+    }
+
+    /// Cross-axis placement overriding the container's `align-items`.
+    pub fn align_self(mut self, align: Placement) -> Self {
+        self.align_self = Some(align);
+        self
+    }
+
+    /// Per-side margins: top, right, bottom, left.
+    pub fn margin(mut self, top: Length, right: Length, bottom: Length, left: Length) -> Self {
+        self.margin = [top, right, bottom, left];
+        self
+    }
+
+    /// Minimum content-box size on each axis.
+    pub fn min_size(mut self, width: Length, height: Length) -> Self {
+        self.min_size = (width, height);
+        self
+    }
+
+    /// Maximum content-box size on each axis.
+    pub fn max_size(mut self, width: Length, height: Length) -> Self {
+        self.max_size = (width, height);
+        self
+    }
+
+    /// Preferred width-to-height ratio.
+    pub fn aspect_ratio(mut self, ratio: f32) -> Self {
+        self.aspect = (ratio.is_finite() && ratio > 0.).then_some(ratio);
+        self
+    }
+
+    /// `display: none` — the element keeps no space and is not painted.
+    pub fn display_none(mut self) -> Self {
+        self.display_none = true;
+        self
+    }
+
+    /// Stroke a border just inside this element's bounds on every edge.
+    pub fn bordered(mut self, width: f32, color: u32) -> Self {
+        self.borders = [(Some((width.max(0.), color))); 4];
+        self
+    }
+
+    /// Per-side borders in CSS order: top, right, bottom, left.
+    pub fn border_sides(mut self, edges: [Option<(f32, u32)>; 4]) -> Self {
+        self.borders = edges;
+        self
+    }
+
+    /// Always-on outline drawn outside this element's bounds.
+    pub fn outline_box(mut self, width: f32, color: u32) -> Self {
+        self.outline_box = Some((width.max(0.), color));
+        self
+    }
+
+    /// Mutate this element's text face when it holds a label.
+    fn restyle(&mut self, edit: impl FnOnce(&mut Label)) {
+        if let Content::Label { label, .. } = &self.content {
+            edit(&mut label.borrow_mut());
+        }
+    }
+
+    /// `text-align` for label content.
+    pub fn text_align(mut self, align: TextAlign) -> Self {
+        use crate::Alignment as A;
+        let align = match align {
+            TextAlign::Left => A::Left,
+            TextAlign::Center => A::Center,
+            TextAlign::Right => A::Right,
+            TextAlign::Start => A::Start,
+            TextAlign::End => A::End,
+            TextAlign::Justify => A::Justify,
+        };
+        self.restyle(|label| label.set_alignment(align));
+        self
+    }
+
+    /// `font-weight` for label content: 100 through 900.
+    pub fn font_weight(mut self, weight: f32) -> Self {
+        self.restyle(|label| label.edit_face(|face| face.weight = weight.clamp(1., 1000.)));
+        self
+    }
+
+    /// `font-family` for label content.
+    pub fn font_family(mut self, family: impl Into<String>) -> Self {
+        let family = family.into();
+        self.restyle(|label| label.edit_face(|face| face.family = Some(family.clone())));
+        self
+    }
+
+    /// `line-height` for label content.
+    pub fn line_height(mut self, leading: Leading) -> Self {
+        self.restyle(|label| {
+            label.edit_face(|face| {
+                face.line_height = Some(match leading {
+                    Leading::Ratio(ratio) => fused_renderer::LineHeight::FontSizeRelative(ratio),
+                    Leading::Absolute(px) => fused_renderer::LineHeight::Absolute(px),
+                })
+            })
+        });
+        self
+    }
+
+    /// `letter-spacing` for label content, in logical pixels.
+    pub fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.restyle(|label| label.edit_face(|face| face.letter_spacing = spacing));
+        self
+    }
+
+    /// `text-decoration` for label content.
+    pub fn text_decoration(mut self, underline: bool, strikethrough: bool) -> Self {
+        self.restyle(|label| {
+            label.edit_face(|face| {
+                face.underline = underline;
+                face.strikethrough = strikethrough;
+            })
+        });
+        self
+    }
+
+    /// `white-space: nowrap` for label content.
+    pub fn text_nowrap(mut self) -> Self {
+        self.restyle(|label| label.edit_face(|face| face.nowrap = true));
         self
     }
 
@@ -258,7 +486,7 @@ impl Element {
             style,
             action: Box::new(action),
         });
-        node
+        node.text_align(TextAlign::Center)
     }
 
     pub fn paint(bounds: (f32, f32), draw: impl Fn(&mut Canvas, Rect) + 'static) -> Self {
@@ -296,6 +524,17 @@ impl Element {
         } else {
             self.paint_content(canvas, state)
         }
+        // Outside the bounds, so outside the element's own clip as well.
+        if let Some((width, color)) = self.outline_box {
+            let r = self.bounds;
+            let ring = Rect {
+                x: r.x - width,
+                y: r.y - width,
+                width: r.width + width * 2.,
+                height: r.height + width * 2.,
+            };
+            canvas.outline(ring, self.radius + width, width, color);
+        }
         if let Some(button) = &self.button
             && state.ring
             && state.focus == Some(self.id)
@@ -318,13 +557,23 @@ impl Element {
         if let Some(button) = &self.button {
             canvas.rounded_rect(self.bounds, button.style.radius, button.color(self.bounds));
         }
+        self.paint_borders(canvas);
         match &self.content {
             Content::Flex { children, .. } => {
                 for c in children {
                     c.draw(canvas, state)
                 }
             }
-            Content::Label { label, .. } => label.borrow_mut().draw(canvas, self.bounds),
+            Content::Label { label, .. } => {
+                let [top, right, bottom, left] = self.border_widths();
+                let area = Rect {
+                    x: self.bounds.x + left,
+                    y: self.bounds.y + top,
+                    width: self.bounds.width - left - right,
+                    height: self.bounds.height - top - bottom,
+                };
+                label.borrow().draw(canvas, area)
+            }
             Content::Input(field) => {
                 let focused = state.focus == Some(self.id);
                 field.draw(
@@ -335,6 +584,52 @@ impl Element {
                 )
             }
             Content::Custom(paint) => paint(canvas, self.bounds),
+        }
+    }
+
+    /// Border widths in CSS order: top, right, bottom, left.
+    fn border_widths(&self) -> [f32; 4] {
+        self.borders.map(|edge| edge.map_or(0., |(width, _)| width))
+    }
+
+    /// Uniform borders follow the rounded corners. Mixed edges paint as
+    /// strips, with the corners belonging to the top and bottom edges.
+    fn paint_borders(&self, canvas: &mut Canvas) {
+        let edges = self.borders;
+        if let Some((width, color)) = edges[0]
+            && edges.iter().all(|edge| *edge == edges[0])
+        {
+            canvas.outline(self.bounds, self.radius, width, color);
+            return;
+        }
+        let [top, right, bottom, left] = self.border_widths();
+        let b = self.bounds;
+        let side = Rect {
+            y: b.y + top,
+            height: (b.height - top - bottom).max(0.),
+            ..b
+        };
+        let strips = [
+            Rect { height: top, ..b },
+            Rect {
+                x: b.x + b.width - right,
+                width: right,
+                ..side
+            },
+            Rect {
+                y: b.y + b.height - bottom,
+                height: bottom,
+                ..b
+            },
+            Rect {
+                width: left,
+                ..side
+            },
+        ];
+        for (area, edge) in strips.into_iter().zip(edges) {
+            if let Some((_, color)) = edge {
+                canvas.rounded_rect(area, 0., color);
+            }
         }
     }
 
@@ -419,6 +714,7 @@ impl Application for Ui {
         self.place()
     }
     fn prepare(&mut self) -> Result<(), WindowError> {
+        crate::task::drain();
         if self.root.reconcile()? || self.root.needs_measure() {
             self.place()?
         } else {

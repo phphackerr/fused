@@ -131,8 +131,13 @@ impl<'a> Cursor<'a> {
             }
             let directive = self.rust(false)?.trim();
             self.skip();
-            let child = self.node(depth + 1)?;
+            let mut children = vec![self.node(depth + 1)?];
             self.skip();
+            if self.take("{:else}") {
+                self.skip();
+                children.push(self.node(depth + 1)?);
+                self.skip();
+            }
             self.expect(&format!("{{/{tag}}}"))?;
             return Ok(Node {
                 offset,
@@ -144,7 +149,7 @@ impl<'a> Cursor<'a> {
                 value: None,
                 placeholder: None,
                 submit: None,
-                children: vec![child],
+                children,
                 text: vec![],
             });
         }

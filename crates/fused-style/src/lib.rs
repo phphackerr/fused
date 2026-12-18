@@ -16,4 +16,66 @@ pub enum Overflow {
     Hidden,
     Auto,
     Scroll,
+    /// `overflow: clip` — clips like `hidden` but never becomes scrollable.
+    Clip,
+}
+
+/// Placement of children along a flex container's axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Placement {
+    #[default]
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+
+/// Space distribution along a flex container's main axis or between lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Distribution {
+    #[default]
+    Start,
+    Center,
+    End,
+    Stretch,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// Horizontal alignment of text inside its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Start,
+    End,
+    Justify,
+}
+
+/// One edge of a box, in CSS order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderEdge {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+/// Whether a flex container's lines wrap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wrap {
+    #[default]
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
+
+/// CSS `line-height`: a multiple of the font size or an absolute length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Leading {
+    Ratio(f32),
+    Absolute(f32),
 }

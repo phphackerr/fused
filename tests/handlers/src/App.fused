@@ -1,0 +1,53 @@
+<script>
+    let items = state(vec![1_u32, 2]);
+    let count = state(0_usize);
+    let name = state(" n ".to_owned());
+    let task = state((1_u32, "t".to_owned()));
+    let chosen = state(None::<u32>);
+    let started = state(Vec::<u32>::new());
+
+    // Runs outside an event handler, so the write below is not batched by one.
+    fn init() { spawn(|| 4_u32).then(move |r| { started.push(r.unwrap()); }); }
+
+    fn repeated_reads() { count = items.len() + items.len(); }
+    fn push_in_match() { match items.len() { 2 => items.push(5), _ => {} } }
+    fn read_in_loop() { for i in items.iter() { if *i as usize == items.len() { count += 1; } } }
+    fn push_in_loop() { for i in items.iter() { items.push(*i * 10); } }
+    fn drain_queue() { while let Some(i) = items.pop() { if i == 2 { items.push(7); } else { count += i as usize; } } }
+    fn retain() { items.retain(|i| *i as usize == items.len()); }
+    fn sort_desc() { items.sort_by(|a, b| b.cmp(a)); }
+    fn write_index() { items[0] = 9; items[items.len() - 1] += count as u32 + 1; }
+    fn write_field() { task.0 = 4; task.1.push_str(name.trim()); task.1 += "!"; }
+    fn mutable_borrow() { std::mem::swap(&mut items[0], &mut task.0); }
+    fn iter_mut() { for i in items.iter_mut() { *i += 1; } }
+    fn consume() { count = chosen.unwrap_or(3) as usize; chosen = Some(1); name = task.1.clone(); }
+    fn scopes() { if count == 0 { let count = 5; let _ = count; } count += 1; if let Some(count) = items.first() && *count > 0 { name = count.to_string(); } else { count = 100; } }
+    fn macros() { let width = 4; name = format!("{}|{count:>width$}|{n}|{{count}}", items.len(), n = count + 1); items = vec![task.0; count + 2]; if matches!(count, 0 | 1) { count = 8; } }
+    fn shorthand() { let point = crate::Point { count }; count = point.count + 2; }
+    fn borrowed_compound() { name += name.trim(); name += task.1.as_str(); }
+    fn load() { spawn(|| 4_usize).then(move |r| { count = r.unwrap(); items.push(4); }); }
+    fn load_nested() { spawn(|| 1_usize).then(move |a| { let a = a.unwrap(); spawn(move || a + 1).then(move |b| { count += b.unwrap(); }); }); }
+</script>
+
+<div>
+    <button onclick={repeated_reads}>repeated_reads</button>
+    <button onclick={push_in_match}>push_in_match</button>
+    <button onclick={read_in_loop}>read_in_loop</button>
+    <button onclick={push_in_loop}>push_in_loop</button>
+    <button onclick={drain_queue}>drain_queue</button>
+    <button onclick={retain}>retain</button>
+    <button onclick={sort_desc}>sort_desc</button>
+    <button onclick={write_index}>write_index</button>
+    <button onclick={write_field}>write_field</button>
+    <button onclick={mutable_borrow}>mutable_borrow</button>
+    <button onclick={iter_mut}>iter_mut</button>
+    <button onclick={consume}>consume</button>
+    <button onclick={scopes}>scopes</button>
+    <button onclick={macros}>macros</button>
+    <button onclick={shorthand}>shorthand</button>
+    <button onclick={borrowed_compound}>borrowed_compound</button>
+    <button onclick={load}>load</button>
+    <button onclick={load_nested}>load_nested</button>
+    <p>{format!("{items:?} {count} {name:?} {task:?} {chosen:?}")}</p>
+    <p>{format!("started {}", started.len())}</p>
+</div>

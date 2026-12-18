@@ -1,10 +1,13 @@
 use crate::{Canvas, Rect, Text};
-use fused_renderer::Typesetter;
+use fused_renderer::{Alignment, TextFace, Typesetter};
 
 pub(super) struct Label {
     pub request: Option<std::rc::Rc<dyn Fn()>>,
     pub value: String,
-    size: f32,
+    face: TextFace,
+    align: Alignment,
+    /// Alignment the stored layout was last broken with.
+    broken_align: Alignment,
     color: u32,
     shaped: Option<Text>,
     width: Option<f32>,
@@ -15,12 +18,26 @@ impl Label {
         Self {
             request: None,
             value,
-            size,
+            face: TextFace::new(size),
+            align: Alignment::Start,
+            broken_align: Alignment::Start,
             color,
             shaped: None,
             width: None,
         }
     }
+
+    /// Change the face and drop the cached layout.
+    pub fn edit_face(&mut self, edit: impl FnOnce(&mut TextFace)) {
+        edit(&mut self.face);
+        self.shaped = None;
+        self.width = None;
+    }
+
+    pub fn set_alignment(&mut self, align: Alignment) {
+        self.align = align;
+    }
+
     pub fn set(&mut self, value: String) -> Option<std::rc::Rc<dyn Fn()>> {
         if self.value == value {
             return None;
@@ -36,10 +53,12 @@ impl Label {
     pub fn measure(&mut self, fonts: &mut Typesetter, width: Option<f32>) -> (f32, f32) {
         let text = self
             .shaped
-            .get_or_insert_with(|| fonts.shape(&self.value, self.size));
-        if width != self.width {
+            .get_or_insert_with(|| fonts.shape(&self.value, &self.face));
+        if width != self.width || self.align != self.broken_align {
+            text.set_alignment(self.align);
             text.reflow(width);
             self.width = width;
+            self.broken_align = self.align;
         }
         (text.width().ceil(), text.height().ceil())
     }
@@ -47,7 +66,7 @@ impl Label {
         if let Some(text) = &self.shaped {
             canvas.draw_text(
                 text,
-                area.x + ((area.width - text.width()) / 2.).max(0.),
+                area.x,
                 area.y + ((area.height - text.height()) / 2.).max(0.),
                 self.color,
             );

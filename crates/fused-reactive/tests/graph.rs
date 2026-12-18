@@ -86,3 +86,35 @@ fn batch_depth_recovers_after_unwind() {
     n.set(42);
     assert_eq!(seen.get(), 42);
 }
+
+#[test]
+fn guards_read_a_snapshot_and_never_block_writes() {
+    let items = Signal::new(vec![1, 2]);
+    assert_eq!(items.guard().len() + items.guard().len(), 4);
+    for item in items.guard().iter() {
+        items.update(|items| items.push(item * 10));
+    }
+    assert_eq!(items.get(), [1, 2, 10, 20]);
+}
+
+#[test]
+fn mutated_guard_notifies_once_outside_a_batch() {
+    let items = Signal::new(vec![1]);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let _watch = Subscription::new({
+        let (items, seen) = (items.clone(), seen.clone());
+        move || seen.borrow_mut().push(items.get())
+    });
+    items.guard().push(2);
+    let _ = items.guard().len();
+    assert_eq!(*seen.borrow(), [vec![1], vec![1, 2]]);
+}
+
+#[test]
+#[should_panic(expected = "split the expression")]
+fn overlapping_guard_writes_are_not_lost_silently() {
+    let items = Signal::new(vec![1]);
+    let mut guard = items.guard();
+    guard.push(2);
+    items.update(|items| items.push(3));
+}

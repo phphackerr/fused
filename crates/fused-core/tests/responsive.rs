@@ -1,9 +1,9 @@
 use fused_core::{
-    Application, ButtonStyle, Element,
+    Application, ButtonStyle, Distribution, Element, Length,
     Length::{Auto, Percent, Px},
-    Overflow,
+    Overflow, Placement,
     PointerEvent::*,
-    Ui,
+    Ui, Wrap,
 };
 use fused_reactive::Signal;
 use std::{cell::Cell, rc::Rc};
@@ -133,6 +133,60 @@ fn inner_scroll_consumes_delta_before_ancestor() {
 }
 
 #[test]
+fn placement_padding_grow_and_border_compose() {
+    let block = || {
+        Element::column([], 0.)
+            .dimensions(Px(50.), Px(20.))
+            .bordered(1., 7)
+    };
+    let mut ui = Ui::new(
+        Element::column(
+            [
+                block().grow(1.),
+                Element::column([], 0.)
+                    .dimensions(Px(50.), Px(20.))
+                    .bordered(2., 9),
+            ],
+            10.,
+        )
+        .dimensions(Px(200.), Px(100.))
+        .padded_sides(10., 20., 30., 40.)
+        .align_items(Placement::Start)
+        .justify_content(Distribution::End),
+        0,
+    );
+    ui.layout((400., 300.)).unwrap();
+    // The 200x100 root is centered in the viewport.
+    let root = ui.root().bounds();
+    assert_eq!((root.x, root.y), (100., 100.));
+    let kids = ui.root().children();
+    // Cross axis is horizontal: Start keeps children at the left padding edge.
+    assert_eq!(kids[0].bounds().x, 140.);
+    assert_eq!(kids[1].bounds().x, 140.);
+    // Content box is 60px high (100 - 10 - 30 padding); the 50px stack plus
+    // grow(1) on the first child consumes all of it, so End adds nothing.
+    assert_eq!(kids[0].bounds().y, 110.);
+    assert_eq!(kids[0].bounds().height, 30.);
+    assert_eq!(kids[1].bounds().y, 150.);
+    assert_eq!(kids[1].bounds().height, 20.);
+    let row = Element::row(
+        [
+            Element::column([], 0.)
+                .dimensions(Px(50.), Px(20.))
+                .grow(1.),
+            Element::column([], 0.).dimensions(Px(50.), Px(20.)),
+        ],
+        0.,
+    )
+    .dimensions(Px(200.), Px(20.));
+    let mut ui = Ui::new(row, 0);
+    ui.layout((400., 300.)).unwrap();
+    assert_eq!(ui.root().children()[0].bounds().width, 150.);
+    assert_eq!(ui.root().children()[1].bounds().width, 50.);
+    assert_eq!(ui.root().children()[1].bounds().x, 250.);
+}
+
+#[test]
 fn horizontal_thumb_drag_uses_logical_pixels_and_releases_capture() {
     let item = || Element::column([], 0.).dimensions(Px(100.), Px(60.));
     let mut ui = Ui::new(
@@ -156,4 +210,60 @@ fn horizontal_thumb_drag_uses_logical_pixels_and_releases_capture() {
     assert_eq!(ui.root().children()[1].bounds().x, 0.);
     assert!(ui.scroll_by(-100., 0.));
     assert_eq!(ui.root().scroll_offset(), (0., 0.));
+}
+
+#[test]
+fn margin_minmax_align_self_and_wrap_compose() {
+    let box_ = || Element::column([], 0.).dimensions(Px(40.), Px(20.));
+    // auto margins on the cross axis center the child like CSS does.
+    let centered = box_().margin(Px(5.), Length::Auto, Px(5.), Length::Auto);
+    let mut ui = Ui::new(
+        Element::column([centered], 0.)
+            .dimensions(Px(200.), Px(100.))
+            .align_items(Placement::Start)
+            .justify_content(Distribution::Start),
+        0,
+    );
+    ui.layout((400., 300.)).unwrap();
+    let child = ui.root().children()[0].bounds();
+    // Root is centered at x=100; (200 - 40) / 2 = 80 of auto margin per side.
+    assert_eq!(child.x, 180.);
+    assert_eq!(child.y, 105.);
+    // min/max clamp an oversized child.
+    let clamped = box_()
+        .dimensions(Px(500.), Px(500.))
+        .min_size(Px(10.), Px(10.))
+        .max_size(Px(60.), Px(30.));
+    let mut ui = Ui::new(
+        Element::column([clamped], 0.).dimensions(Px(200.), Px(100.)),
+        0,
+    );
+    ui.layout((400., 300.)).unwrap();
+    let child = ui.root().children()[0].bounds();
+    assert_eq!((child.width, child.height), (60., 30.));
+    // align-self overrides the container's align-items on the cross axis.
+    let end = box_().align_self(Placement::End);
+    let mut ui = Ui::new(
+        Element::column([box_(), end], 0.)
+            .dimensions(Px(200.), Px(100.))
+            .align_items(Placement::Start),
+        0,
+    );
+    ui.layout((400., 300.)).unwrap();
+    let kids = ui.root().children();
+    assert_eq!(kids[0].bounds().x, 100.);
+    assert_eq!(kids[1].bounds().x, 100. + 200. - 40.);
+    // flex-wrap + row-gap/column-gap: two 120px items wrap inside 200px.
+    let item = || Element::column([], 0.).dimensions(Px(120.), Px(20.));
+    let mut ui = Ui::new(
+        Element::row([item(), item()], 0.)
+            .dimensions(Px(200.), Px(100.))
+            .flex_wrap(Wrap::Wrap)
+            .align_content(Distribution::Start)
+            .gap_axes(10., 15.),
+        0,
+    );
+    ui.layout((400., 300.)).unwrap();
+    let kids = ui.root().children();
+    assert_eq!(kids[1].bounds().y, kids[0].bounds().y + 20. + 15.);
 }

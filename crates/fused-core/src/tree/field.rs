@@ -1,7 +1,7 @@
 //! Single-line editable text bound to a string signal.
 use super::{Canvas, Content, Element, Length, Rc, Rect, RefCell, Subscription};
 use fused_reactive::Signal;
-use fused_renderer::{Edit, Editor, Motion, Text, Typesetter};
+use fused_renderer::{Edit, Editor, Motion, Text, TextFace, Typesetter};
 
 #[derive(Clone, Copy, Debug)]
 pub struct InputStyle {
@@ -9,8 +9,10 @@ pub struct InputStyle {
     /// Background while the input has keyboard focus.
     pub focus: u32,
     pub border: u32,
+    pub border_width: f32,
     pub radius: f32,
-    pub padding: f32,
+    /// Top, right, bottom, left.
+    pub padding: [f32; 4],
 }
 
 impl Default for InputStyle {
@@ -19,8 +21,9 @@ impl Default for InputStyle {
             background: 0xffffff,
             focus: 0xffffff,
             border: 0xb8bcc4,
+            border_width: 1.,
             radius: 4.,
-            padding: 8.,
+            padding: [8.; 4],
         }
     }
 }
@@ -118,16 +121,17 @@ impl Field {
 
     /// Size for automatic dimensions. The line height is known after `sync`.
     pub fn natural(&self) -> (f32, f32) {
-        (WIDTH, self.line + self.style.padding * 2.)
+        let [top, _, bottom, _] = self.style.padding;
+        (WIDTH, self.line + top + bottom)
     }
 
     /// Show a value the application wrote since the last edit.
     pub fn sync(&mut self, fonts: &mut Typesetter) -> bool {
         if self.line == 0. {
-            self.line = fonts.shape("X", self.size).height().ceil();
+            self.line = fonts.shape("X", &TextFace::new(self.size)).height().ceil();
         }
         if self.hint.is_none() && !self.placeholder.is_empty() {
-            self.hint = Some(fonts.shape(&self.placeholder, self.size));
+            self.hint = Some(fonts.shape(&self.placeholder, &TextFace::new(self.size)));
         }
         let value = self
             .value
@@ -155,7 +159,8 @@ impl Field {
 
     /// Keep the caret inside the visible part of a long line.
     pub fn follow(&mut self, width: f32) {
-        let visible = (width - self.style.padding * 2.).max(0.);
+        let [_, right, _, left] = self.style.padding;
+        let visible = (width - left - right).max(0.);
         let caret = self.editor.caret().unwrap_or(self.scroll);
         let limit = (self.editor.width() + 1. - visible).max(0.);
         self.scroll = self
@@ -167,13 +172,19 @@ impl Field {
 
     /// Convert a window coordinate into a position inside the text.
     pub fn offset(&self, bounds: Rect, x: f32) -> f32 {
-        x - bounds.x - self.style.padding + self.scroll
+        x - bounds.x - self.style.padding[3] + self.scroll
+    }
+
+    /// Top of the text line, centered between the vertical paddings.
+    fn line_top(&self, bounds: Rect) -> f32 {
+        let [top, _, bottom, _] = self.style.padding;
+        bounds.y + top + (bounds.height - top - bottom - self.line) / 2.
     }
 
     pub fn caret_rect(&self, bounds: Rect) -> Option<Rect> {
         Some(Rect {
-            x: bounds.x + self.style.padding - self.scroll + self.editor.caret()?,
-            y: bounds.y + (bounds.height - self.line) / 2.,
+            x: bounds.x + self.style.padding[3] - self.scroll + self.editor.caret()?,
+            y: self.line_top(bounds),
             width: 1.,
             height: self.line,
         })
@@ -190,15 +201,19 @@ impl Field {
         canvas.rounded_rect(bounds, s.radius, background);
         match outline {
             Some(color) => canvas.outline(bounds, s.radius, 2., color),
-            None => canvas.outline(bounds, s.radius, 1., s.border),
+            None if s.border_width > 0. => {
+                canvas.outline(bounds, s.radius, s.border_width, s.border)
+            }
+            None => {}
         }
-        let x = bounds.x + s.padding - self.scroll;
-        let y = bounds.y + (bounds.height - self.line) / 2.;
+        let [_, right, _, left] = s.padding;
+        let x = bounds.x + left - self.scroll;
+        let y = self.line_top(bounds);
         // Leave room for a caret at the very edge of the text.
         let inner = Rect {
-            x: bounds.x + s.padding - 1.,
+            x: bounds.x + left - 1.,
             y: bounds.y,
-            width: bounds.width - s.padding * 2. + 2.,
+            width: bounds.width - left - right + 2.,
             height: bounds.height,
         };
         canvas.clipped(inner, 0., |canvas| {

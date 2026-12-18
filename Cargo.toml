@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "examples/*"]
+members = ["crates/*", "examples/*", "tests/*"]
 resolver = "3"
 
 [workspace.package]
@@ -16,13 +16,13 @@ fused-reactive = { path = "crates/fused-reactive", version = "0.0.1" }
 fused-style = { path = "crates/fused-style", version = "0.0.1" }
 fused-renderer = { path = "crates/fused-renderer", version = "0.0.1" }
 arboard = { version = "3.6", default-features = false }
-parley = "0.6"
-pollster = "0.4"
-taffy = "0.9"
+parley = "0.14"
+pollster = "1.0.3"
+taffy = "0.17"
 thiserror = "2"
-vello = "0.6"
+vello = "0.12.1"
 winit = "0.30"
 lightningcss = { version = "1.0.0-alpha.72", default-features = false }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
-syn = { version = "2", features = ["full", "visit-mut"] }
+syn = { version = "3.0.10", features = ["full", "visit-mut"] }

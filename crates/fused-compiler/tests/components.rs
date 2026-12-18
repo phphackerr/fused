@@ -32,7 +32,7 @@ fn invalid_state_writes_are_rejected() {
     let error = failure(
         "<script>let x=state(1); let y=derived(x*2); fn click(){y += 1;}</script><p>{y}</p>",
     );
-    assert!(error.to_string().contains("writable"));
+    assert!(error.to_string().contains("read-only"));
 }
 
 #[test]
@@ -89,6 +89,116 @@ fn nested_backgrounds_and_radii_reach_the_renderer() {
     let code = output.rust.replace(' ', "");
     assert_eq!(code.matches("surface(1122867u32,14f32)").count(), 2);
     assert!(code.contains("surface(16777215u32,8f32)"));
+}
+
+#[test]
+fn handlers_support_statements_and_in_place_mutation() {
+    let source = r#"<script>
+        let items = state(vec![1_u32]);
+        let draft = state(String::new());
+        let sel = state(0_u32);
+
+        fn add() {
+            if draft.trim().is_empty() { return; }
+            let title = draft.trim().to_owned();
+            items.push((items.len() as u32, title));
+            match sel {
+                0 => sel = 1,
+                _ => sel = 0,
+            }
+            for i in 0..3 { items.push(i); }
+            while sel > 10 { sel -= 1; }
+            draft = String::new();
+        }
+    </script>
+    <div><button onclick={add}>Add</button></div>"#;
+    let compiled = compile_source(source).unwrap();
+    syn::parse_file(&compiled.rust).unwrap();
+    let code = compiled.rust.replace(' ', "");
+    assert!(code.contains("items.update("), "{code}");
+    assert!(code.contains("draft.guard().trim"), "{code}");
+    assert!(code.contains(".set("), "{code}");
+    assert!(code.contains("batch(||"), "{code}");
+}
+
+#[test]
+fn explicit_signal_api_passes_through_in_handlers() {
+    let source = r#"<script>
+        let count = state(0_u32);
+        fn bump() { count.update(|v| *v += 1); let n = count.get(); count.set(n); }
+    </script>
+    <div><button onclick={bump}>Go</button></div>"#;
+    let compiled = compile_source(source).unwrap();
+    syn::parse_file(&compiled.rust).unwrap();
+    let code = compiled.rust.replace(' ', "");
+    assert!(code.contains("count.update(|v|*v+=1)"), "{code}");
+    assert!(code.contains("count.get()"), "{code}");
+    assert!(code.contains("count.set(n)"), "{code}");
+    assert!(!code.contains("count.guard().get"), "{code}");
+}
+
+#[test]
+fn else_branches_compile_for_if_and_each() {
+    let source = r#"<script>
+        let show = state(false);
+        let items = state(vec![1_u32]);
+    </script>
+    <div>
+        {#if show}<p>yes</p>{:else}<p>no</p>{/if}
+        {#each items as item (item)}<p>{item}</p>{:else}<p>empty</p>{/each}
+    </div>"#;
+    let compiled = compile_source(source).unwrap();
+    syn::parse_file(&compiled.rust).unwrap();
+    let code = compiled.rust.replace(' ', "");
+    assert!(code.contains("Element::either("), "{code}");
+    assert!(code.contains("Element::keyed_else("), "{code}");
+    assert!(code.contains("move||show.get()"), "{code}");
+}
+
+#[test]
+fn init_runs_once_after_the_ui_is_built() {
+    let source = r#"<script>
+        let count = state(0_u32);
+        fn init() { count = 1; }
+        fn bump() { count += 1; }
+    </script>
+    <div><button onclick={bump}>Go</button></div>"#;
+    let compiled = compile_source(source).unwrap();
+    syn::parse_file(&compiled.rust).unwrap();
+    let code = compiled.rust.replace(' ', "");
+    assert!(code.contains("use::fused::prelude::*;"), "{code}");
+    // `init` and `bump` each contribute one handler closure.
+    assert_eq!(code.matches("move||").count(), 2, "{code}");
+    let ui = code.find("Ui::new").unwrap();
+    let tail = code.rfind("__fused_ui").unwrap();
+    assert!(ui < tail, "{code}");
+}
+
+#[test]
+fn init_rejects_parameters() {
+    let source = r#"<script>fn init(x: u32) {}</script><div></div>"#;
+    assert!(compile_source(source).is_err());
+}
+
+#[test]
+fn handler_locals_shadow_state_safely() {
+    let source = r#"<script>
+        let count = state(0_u64);
+        fn go() {
+            let count = 41_u64;
+            count += 1;
+            if count > 40 { return; }
+        }
+    </script>
+    <div><button onclick={go}>Go</button></div>"#;
+    let compiled = compile_source(source).unwrap();
+    syn::parse_file(&compiled.rust).unwrap();
+    // The local `count` must not be rewritten to `count.get()`.
+    assert!(
+        !compiled.rust.contains("count.get() += 1"),
+        "{}",
+        compiled.rust
+    );
 }
 
 #[test]
@@ -159,13 +269,171 @@ fn inputs_bind_a_writable_signal() {
     for part in [
         "Element::input(name.clone(),",
         "border:1122867u32",
-        "padding:6f32",
+        "padding:[6f32,6f32,6f32,6f32]",
         "focus:16777215u32",
         ".placeholder(\"Yourname\")",
         ".on_submit(",
         ".outline(4478310u32)",
     ] {
         assert!(code.contains(part), "missing {part} in {code}");
+    }
+}
+
+#[test]
+fn flex_placement_padding_grow_and_border_compile() {
+    let source = r#"<div class="box"><p>hi</p></div>
+    <style>
+        .box { align-items: flex-start; justify-content: flex-end; padding: 1px 2px 3px; flex-grow: 1; }
+        p { border: 2px solid #ff0000; }
+    </style>"#;
+    let compiled = compile_source(source).unwrap();
+    syn::parse_file(&compiled.rust).unwrap();
+    let code = compiled.rust.replace(' ', "");
+    for part in [
+        ".align_items(::fused::prelude::Placement::Start)",
+        ".justify_content(::fused::prelude::Distribution::End)",
+        ".padded_sides(1f32,2f32,3f32,2f32)",
+        ".grow(1f32)",
+        ".bordered(2f32,16711680u32)",
+    ] {
+        assert!(code.contains(part), "missing {part} in {code}");
+    }
+}
+
+#[test]
+fn css_box_text_and_border_properties_compile() {
+    let source = r#"<div class="box"><p class="t">hi</p><span class="x">yo</span></div>
+    <style>
+        .box {
+            margin: 1px 2% auto; min-width: 50px; max-height: 80%;
+            flex: 1 2 10px; align-self: center; aspect-ratio: 16 / 9;
+            flex-wrap: wrap-reverse; align-content: space-between;
+            column-gap: 4px; row-gap: 8px; overflow: clip;
+            border-top: 1px solid #ff0000; border-right-width: 3px;
+            outline: 2px solid #00ff00;
+        }
+        .t {
+            text-align: center; font-weight: bold; font-family: "Segoe UI";
+            line-height: 1.5; letter-spacing: 0.5px;
+            text-decoration: underline line-through; white-space: nowrap;
+        }
+        .x { display: none; }
+    </style>"#;
+    let compiled = compile_source(source).unwrap();
+    syn::parse_file(&compiled.rust).unwrap();
+    let code = compiled.rust.replace(' ', "");
+    for part in [
+        ".margin(",
+        ".min_size(",
+        ".max_size(",
+        ".shrink(2f32)",
+        ".flex_basis(",
+        ".align_self(::fused::prelude::Placement::Center)",
+        ".aspect_ratio(",
+        ".flex_wrap(::fused::prelude::Wrap::WrapReverse)",
+        ".align_content(::fused::prelude::Distribution::SpaceBetween)",
+        ".gap_axes(4f32,8f32)",
+        ".outline_box(2f32,65280u32)",
+        ".text_align(::fused::prelude::TextAlign::Center)",
+        ".font_weight(700f32)",
+        ".font_family(\"SegoeUI\")",
+        ".line_height(::fused::prelude::LineHeight::FontSizeRelative(1.5f32))",
+        ".letter_spacing(0.5f32)",
+        ".text_decoration(true,true)",
+        ".text_nowrap()",
+        ".border_sides([",
+        ".display_none()",
+    ] {
+        assert!(code.contains(part), "missing {part} in {code}");
+    }
+}
+
+#[test]
+fn text_color_alone_draws_no_border_or_outline() {
+    let code = |css: &str| {
+        let source = format!("<div class=\"a\"><p>x</p></div><style>{css}</style>");
+        compile_source(&source).unwrap().rust.replace(' ', "")
+    };
+    for css in [
+        "div { color: red; }",
+        "div { color: red; border-color: blue; }",
+        "div { border: 2px solid red; } .a { border: none; }",
+        "div { border: 2px solid red; } .a { border-style: none; }",
+        "div { outline-color: red; }",
+        "div { outline: 2px solid red; } .a { outline: none; }",
+    ] {
+        let code = code(css);
+        assert!(!code.contains("border"), "{css}: {code}");
+        assert!(!code.contains(".outline_box("), "{css}: {code}");
+    }
+    // A missing border color is the text color, and a later shorthand resets
+    // the color of an earlier one.
+    let code = code("div { color: #0000ff; border: 1px solid red; } .a { border: 3px solid; }");
+    assert!(code.contains(".bordered(3f32,255u32)"), "{code}");
+}
+
+#[test]
+fn class_rules_override_tag_rules() {
+    let source = r#"<div class="a"><p>x</p></div><style>
+        .a { padding: 40px; gap: 6px; display: flex; border-color: #0000ff; }
+        div { padding: 4px; column-gap: 2px; display: none; border-top: 1px solid red; }
+    </style>"#;
+    let code = compile_source(source).unwrap().rust.replace(' ', "");
+    assert!(
+        code.contains(".padded_sides(40f32,40f32,40f32,40f32)"),
+        "{code}"
+    );
+    assert!(!code.contains("gap_axes"), "{code}");
+    assert!(!code.contains("display_none"), "{code}");
+    assert!(code.contains("Some((1f32,255u32))"), "{code}");
+}
+
+#[test]
+fn input_border_and_padding_sides_are_respected() {
+    let compile = |css: &str| {
+        let source = format!(
+            "<script>let v=state(String::new());</script><input bind:value={{v}} /><style>input {{ {css} }}</style>"
+        );
+        compile_source(&source).map(|output| output.rust.replace(' ', ""))
+    };
+    let code = compile("border: none; padding: 4px 30px;").unwrap();
+    assert!(code.contains("border_width:0f32"), "{code}");
+    assert!(code.contains("padding:[4f32,30f32,4f32,30f32]"), "{code}");
+    let code = compile("color: red;").unwrap();
+    assert!(
+        code.contains("border:12106948u32,border_width:1f32"),
+        "{code}"
+    );
+    assert!(compile("border-top: 2px solid red;").is_err());
+}
+
+#[test]
+fn expanded_css_rejects_unsupported_values() {
+    for (source, message) in [
+        ("<p>x</p><style>p { order: 2; }</style>", "unsupported CSS"),
+        (
+            "<p>x</p><style>p { flex-wrap: wrap; }</style>",
+            "requires a div",
+        ),
+        (
+            "<div></div><style>div { border-top: 1px dashed red; }</style>",
+            "unsupported CSS",
+        ),
+        (
+            "<div></div><style>div { align-content: space-around; margin: bogus; }</style>",
+            "unsupported CSS",
+        ),
+        (
+            "<div><p>x</p></div><style>div { text-align: center; }</style>",
+            "text properties require a text element",
+        ),
+        (
+            "<script>let v=state(String::new());</script><input bind:value={v} /><style>input { text-align: center; }</style>",
+            "text properties require a text element",
+        ),
+    ] {
+        let error = failure(source).to_string();
+        assert!(error.contains(message), "{error}");
     }
 }
 
@@ -190,8 +458,12 @@ fn invalid_inputs_are_diagnostics() {
             "bind:value",
         ),
         (
-            "<p>x</p><style>p { border-color: red; }</style>",
-            "require an input",
+            "<p>x</p><style>p { align-items: center; }</style>",
+            "require a div",
+        ),
+        (
+            "<p>x</p><style>p { border: 1px dashed red; }</style>",
+            "unsupported CSS",
         ),
         (
             "<p>x</p><style>p:focus { outline-color: red; }</style>",

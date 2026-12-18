@@ -1,5 +1,5 @@
 use crate::{Error, Result, parser::Node};
-use fused_style::{Length, Overflow};
+use fused_style::{Distribution, Leading, Length, Overflow, Placement, TextAlign, Wrap};
 use lightningcss::{
     rules::CssRule,
     stylesheet::{PrinterOptions, StyleSheet},
@@ -8,16 +8,207 @@ use lightningcss::{
 };
 use std::cell::Cell;
 
+/// Per-side padding; each side is optional so longhands merge across rules.
 #[derive(Default, Clone, Copy)]
+pub struct Padding {
+    pub top: Option<f32>,
+    pub right: Option<f32>,
+    pub bottom: Option<f32>,
+    pub left: Option<f32>,
+}
+
+impl Padding {
+    /// CSS shorthand order: top, right, bottom, left.
+    fn shorthand(values: &[f32]) -> Self {
+        let v = values;
+        Self {
+            top: Some(v[0]),
+            right: Some(if v.len() > 1 { v[1] } else { v[0] }),
+            bottom: Some(if v.len() > 2 { v[2] } else { v[0] }),
+            left: Some(if v.len() > 3 {
+                v[3]
+            } else if v.len() > 1 {
+                v[1]
+            } else {
+                v[0]
+            }),
+        }
+    }
+    pub fn any(self) -> bool {
+        self.top.is_some() || self.right.is_some() || self.bottom.is_some() || self.left.is_some()
+    }
+    /// `over` wins on every side it sets.
+    pub fn overlay(self, over: Self) -> Self {
+        Self {
+            top: over.top.or(self.top),
+            right: over.right.or(self.right),
+            bottom: over.bottom.or(self.bottom),
+            left: over.left.or(self.left),
+        }
+    }
+    /// Resolved sides in CSS order: top, right, bottom, left.
+    pub fn resolve(self) -> [f32; 4] {
+        [
+            self.top.unwrap_or(0.),
+            self.right.unwrap_or(0.),
+            self.bottom.unwrap_or(0.),
+            self.left.unwrap_or(0.),
+        ]
+    }
+}
+
+/// Per-side margins; each side is optional so longhands merge across rules.
+#[derive(Default, Clone, Copy)]
+pub struct Margin {
+    pub top: Option<Length>,
+    pub right: Option<Length>,
+    pub bottom: Option<Length>,
+    pub left: Option<Length>,
+}
+
+impl Margin {
+    /// CSS shorthand order: top, right, bottom, left.
+    fn shorthand(values: &[Length]) -> Self {
+        let v = values;
+        Self {
+            top: Some(v[0]),
+            right: Some(if v.len() > 1 { v[1] } else { v[0] }),
+            bottom: Some(if v.len() > 2 { v[2] } else { v[0] }),
+            left: Some(if v.len() > 3 {
+                v[3]
+            } else if v.len() > 1 {
+                v[1]
+            } else {
+                v[0]
+            }),
+        }
+    }
+    pub fn any(self) -> bool {
+        self.top.is_some() || self.right.is_some() || self.bottom.is_some() || self.left.is_some()
+    }
+    /// `over` wins on every side it sets.
+    pub fn overlay(self, over: Self) -> Self {
+        Self {
+            top: over.top.or(self.top),
+            right: over.right.or(self.right),
+            bottom: over.bottom.or(self.bottom),
+            left: over.left.or(self.left),
+        }
+    }
+    /// Resolved sides in CSS order: top, right, bottom, left.
+    pub fn resolve(self) -> [Length; 4] {
+        [
+            self.top.unwrap_or_default(),
+            self.right.unwrap_or_default(),
+            self.bottom.unwrap_or_default(),
+            self.left.unwrap_or_default(),
+        ]
+    }
+}
+
+/// One edge's border overrides. `None` means no rule touched the property.
+#[derive(Default, Clone, Copy, PartialEq)]
+pub struct Edge {
+    pub width: Option<f32>,
+    /// `Some(None)` is CSS `currentColor`, the initial value.
+    pub color: Option<Option<u32>>,
+    pub visible: Option<bool>,
+}
+
+impl Edge {
+    fn overlay(self, over: Self) -> Self {
+        Self {
+            width: over.width.or(self.width),
+            color: over.color.or(self.color),
+            visible: over.visible.or(self.visible),
+        }
+    }
+
+    /// A shorthand sets every property, including the ones it leaves out.
+    fn shorthand((width, color, none): BorderSpec) -> Self {
+        Self {
+            width: Some(width.unwrap_or(1.)),
+            color: Some(color),
+            visible: Some(match none {
+                Some(none) => !none,
+                None => width.is_some(),
+            }),
+        }
+    }
+
+    /// Width and color to paint. A color alone does not create a border.
+    fn resolve(self, text: Option<u32>) -> Option<(f32, u32)> {
+        let visible = self.visible.unwrap_or(self.width.is_some());
+        let width = self.width.unwrap_or(1.);
+        (visible && width > 0.).then(|| (width, self.color.flatten().or(text).unwrap_or(0)))
+    }
+}
+
+/// Borders in CSS order: top, right, bottom, left.
+#[derive(Default, Clone, Copy)]
+pub struct Border([Edge; 4]);
+
+impl Border {
+    /// Merge `over` (a later rule) on top of `self` (accumulated).
+    pub fn overlay(mut self, over: Self) -> Self {
+        for (edge, over) in self.0.iter_mut().zip(over.0) {
+            *edge = edge.overlay(over);
+        }
+        self
+    }
+
+    fn each(&mut self, edit: impl Fn(&mut Edge)) {
+        self.0.iter_mut().for_each(edit)
+    }
+
+    /// Effective paint for each edge. `text` is the element's text color.
+    pub fn resolve(self, text: Option<u32>) -> [Option<(f32, u32)>; 4] {
+        self.0.map(|edge| edge.resolve(text))
+    }
+
+    /// The single border of an input, which has one by default. `None` when
+    /// the edges differ.
+    pub fn input(self, text: Option<u32>) -> Option<(f32, u32)> {
+        let default = Edge {
+            width: Some(1.),
+            color: Some(Some(0xb8bcc4)),
+            visible: Some(true),
+        };
+        let edges = self.0.map(|edge| default.overlay(edge).resolve(text));
+        edges
+            .iter()
+            .all(|edge| *edge == edges[0])
+            .then(|| edges[0].unwrap_or((0., 0)))
+    }
+}
+
+#[derive(Default, Clone)]
 pub struct Style {
     pub width: Option<Length>,
     pub height: Option<Length>,
+    pub min_width: Option<Length>,
+    pub min_height: Option<Length>,
+    pub max_width: Option<Length>,
+    pub max_height: Option<Length>,
+    pub margin: Margin,
     pub overflow_x: Option<Overflow>,
     pub overflow_y: Option<Overflow>,
     pub font: Option<f32>,
     pub gap: Option<f32>,
+    pub gap_column: Option<f32>,
+    pub gap_row: Option<f32>,
     pub row: Option<bool>,
-    pub padding: Option<f32>,
+    pub wrap: Option<Wrap>,
+    pub padding: Padding,
+    pub align: Option<Placement>,
+    pub align_self: Option<Placement>,
+    pub align_content: Option<Distribution>,
+    pub justify: Option<Distribution>,
+    pub grow: Option<f32>,
+    pub shrink: Option<f32>,
+    pub basis: Option<Length>,
+    pub aspect: Option<f32>,
+    pub display_none: Option<bool>,
     pub radius: Option<f32>,
     pub color: Option<u32>,
     pub background: Option<u32>,
@@ -25,7 +216,17 @@ pub struct Style {
     pub active: Option<u32>,
     pub focus: Option<u32>,
     pub outline: Option<u32>,
-    pub border: Option<u32>,
+    pub outline_width: Option<f32>,
+    pub outline_color: Option<u32>,
+    pub border: Border,
+    pub text_align: Option<TextAlign>,
+    pub font_weight: Option<f32>,
+    pub font_family: Option<String>,
+    pub line_height: Option<Leading>,
+    pub letter_spacing: Option<f32>,
+    pub text_underline: Option<bool>,
+    pub text_strike: Option<bool>,
+    pub text_nowrap: Option<bool>,
 }
 
 pub struct Rules(Vec<Rule>);
@@ -44,17 +245,100 @@ fn color(s: &str) -> Option<u32> {
     (c.alpha == 255).then_some(u32::from_be_bytes([0, c.red, c.green, c.blue]))
 }
 
-fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
-    let px = || {
-        if v == "0" {
-            Some(0.)
-        } else {
-            v.strip_suffix("px")?
-                .parse::<f32>()
-                .ok()
-                .filter(|x| x.is_finite() && *x >= 0.)
+fn px_value(v: &str) -> Option<f32> {
+    if v == "0" {
+        return Some(0.);
+    }
+    v.strip_suffix("px")?
+        .parse::<f32>()
+        .ok()
+        .filter(|x| x.is_finite() && *x >= 0.)
+}
+
+/// Margins and offsets accept negative lengths; everything else clamps at 0.
+fn signed_px(v: &str) -> Option<f32> {
+    if v == "0" {
+        return Some(0.);
+    }
+    let (sign, rest) = v.strip_prefix('-').map_or((1., v), |rest| (-1., rest));
+    Some(sign * px_value(rest)?)
+}
+
+fn placement(v: &str) -> Option<Placement> {
+    match v {
+        "flex-start" | "start" => Some(Placement::Start),
+        "center" => Some(Placement::Center),
+        "flex-end" | "end" => Some(Placement::End),
+        "stretch" => Some(Placement::Stretch),
+        _ => None,
+    }
+}
+
+fn distribution(v: &str) -> Option<Distribution> {
+    match v {
+        "flex-start" | "start" => Some(Distribution::Start),
+        "center" => Some(Distribution::Center),
+        "flex-end" | "end" => Some(Distribution::End),
+        "stretch" => Some(Distribution::Stretch),
+        "space-between" => Some(Distribution::SpaceBetween),
+        "space-around" => Some(Distribution::SpaceAround),
+        "space-evenly" => Some(Distribution::SpaceEvenly),
+        _ => None,
+    }
+}
+
+fn text_align(v: &str) -> Option<TextAlign> {
+    match v {
+        "left" => Some(TextAlign::Left),
+        "center" => Some(TextAlign::Center),
+        "right" => Some(TextAlign::Right),
+        "start" => Some(TextAlign::Start),
+        "end" => Some(TextAlign::End),
+        "justify" => Some(TextAlign::Justify),
+        _ => None,
+    }
+}
+
+/// Width, color, and whether the style is `none`.
+type BorderSpec = (Option<f32>, Option<u32>, Option<bool>);
+
+/// `<width> [<style>] [<color>]` tokens in any order; returns the edge spec
+/// or `None` when the declaration is not a border we can paint.
+fn border_spec(v: &str) -> Option<BorderSpec> {
+    let mut width = None;
+    let mut paint = None;
+    let mut none = None;
+    for token in v.split_whitespace() {
+        match token {
+            "solid" => none = Some(false),
+            "none" => none = Some(true),
+            _ => {
+                if let Some(w) = px_value(token) {
+                    if width.replace(w).is_some() {
+                        return None;
+                    }
+                } else if paint.replace(color(token)?).is_some() {
+                    return None;
+                }
+            }
         }
-    };
+    }
+    if width.is_none() && paint.is_none() && none.is_none() {
+        return None;
+    }
+    Some((width, paint, none))
+}
+
+fn border_style(v: &str) -> Option<bool> {
+    match v {
+        "solid" => Some(true),
+        "none" => Some(false),
+        _ => None,
+    }
+}
+
+fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
+    let px = || px_value(v);
     let dimension = || {
         if v == "auto" {
             return Some(Length::Auto);
@@ -65,39 +349,308 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
         }
         px().map(Length::Px)
     };
+    let margin_length = || margin_length_for(v);
     let overflow = || match v {
         "scroll" => Some(Overflow::Scroll),
         "auto" => Some(Overflow::Auto),
         "hidden" => Some(Overflow::Hidden),
+        "clip" => Some(Overflow::Clip),
         "visible" => Some(Overflow::Visible),
         _ => None,
     };
+    let gap_px = || px_value(v);
     match (name, state) {
         ("background" | "background-color", "hover") => style.hover = Some(color(v)?),
         ("background" | "background-color", "active") => style.active = Some(color(v)?),
         ("background" | "background-color", "focus") => style.focus = Some(color(v)?),
         ("outline-color", "focus") => style.outline = Some(color(v)?),
-        ("border-color", "") => style.border = Some(color(v)?),
+        ("border-color", "") => {
+            let c = color(v)?;
+            style.border.each(|edge| edge.color = Some(Some(c)));
+        }
         ("background" | "background-color", "") => style.background = Some(color(v)?),
         ("color", "") => style.color = Some(color(v)?),
         ("font-size", "") => style.font = Some(px()?),
+        ("font-family", "") => {
+            let single = v.trim_matches(['"', '\'']);
+            let family = if v.contains(',') { v } else { single };
+            if family.is_empty() {
+                return None;
+            }
+            style.font_family = Some(family.to_owned());
+        }
+        ("font-weight", "") => {
+            style.font_weight = Some(match v {
+                "normal" => 400.,
+                "bold" => 700.,
+                "bolder" | "lighter" => return None,
+                _ => {
+                    let n = v.parse::<f32>().ok()?;
+                    if !(100.0..=1000.).contains(&n) {
+                        return None;
+                    }
+                    n
+                }
+            });
+        }
+        ("line-height", "") => {
+            style.line_height = Some(if v == "normal" {
+                return Some(());
+            } else if v.ends_with("px") {
+                Leading::Absolute(px_value(v)?)
+            } else {
+                let n = v.parse::<f32>().ok()?;
+                if !(n.is_finite() && n > 0.) {
+                    return None;
+                }
+                Leading::Ratio(n)
+            });
+        }
+        ("letter-spacing", "") => {
+            style.letter_spacing = Some(if v == "normal" { 0. } else { signed_px(v)? });
+        }
+        ("text-align", "") => style.text_align = Some(text_align(v)?),
+        ("text-decoration" | "text-decoration-line", "") => {
+            let mut underline = false;
+            let mut strike = false;
+            for token in v.split_whitespace() {
+                match token {
+                    "none" => {}
+                    "underline" => underline = true,
+                    "line-through" => strike = true,
+                    _ => return None,
+                }
+            }
+            style.text_underline = Some(underline);
+            style.text_strike = Some(strike);
+        }
+        ("white-space", "") => {
+            style.text_nowrap = Some(match v {
+                "nowrap" | "pre" => true,
+                "normal" | "pre-wrap" | "pre-line" => false,
+                _ => return None,
+            });
+        }
         ("width", "") => style.width = Some(dimension()?),
         ("height", "") => style.height = Some(dimension()?),
+        ("min-width", "") => style.min_width = Some(dimension()?),
+        ("min-height", "") => style.min_height = Some(dimension()?),
+        ("max-width", "") => style.max_width = Some(dimension()?),
+        ("max-height", "") => style.max_height = Some(dimension()?),
+        ("margin", "") => {
+            let values = v
+                .split_whitespace()
+                .map(margin_length_for)
+                .collect::<Option<Vec<_>>>()?;
+            if !(1..=4).contains(&values.len()) {
+                return None;
+            }
+            style.margin = Margin::shorthand(&values);
+        }
+        ("margin-top", "") => style.margin.top = Some(margin_length()?),
+        ("margin-right", "") => style.margin.right = Some(margin_length()?),
+        ("margin-bottom", "") => style.margin.bottom = Some(margin_length()?),
+        ("margin-left", "") => style.margin.left = Some(margin_length()?),
         ("overflow", "") => {
             style.overflow_x = Some(overflow()?);
             style.overflow_y = style.overflow_x;
         }
         ("overflow-x", "") => style.overflow_x = Some(overflow()?),
         ("overflow-y", "") => style.overflow_y = Some(overflow()?),
-        ("gap", "") => style.gap = Some(px()?),
+        ("gap", "") => {
+            let n = gap_px()?;
+            style.gap = Some(n);
+            style.gap_column = Some(n);
+            style.gap_row = Some(n);
+        }
+        ("column-gap", "") => style.gap_column = Some(gap_px()?),
+        ("row-gap", "") => style.gap_row = Some(gap_px()?),
         ("border-radius", "") => style.radius = Some(px()?),
-        ("display", "") if v == "flex" => {}
+        ("display", "") => match v {
+            "none" => style.display_none = Some(true),
+            "flex" | "block" | "inline-block" => style.display_none = Some(false),
+            _ => return None,
+        },
         ("flex-direction", "") if matches!(v, "row" | "column") => style.row = Some(v == "row"),
-        ("padding", "") => style.padding = Some(px()?),
-        ("align-items" | "justify-content", "") if v == "center" => {}
+        ("flex-wrap", "") => {
+            style.wrap = Some(match v {
+                "nowrap" => Wrap::NoWrap,
+                "wrap" => Wrap::Wrap,
+                "wrap-reverse" => Wrap::WrapReverse,
+                _ => return None,
+            });
+        }
+        ("flex-grow", "") => {
+            let n = v.parse::<f32>().ok()?;
+            if !n.is_finite() || n < 0. {
+                return None;
+            }
+            style.grow = Some(n);
+        }
+        ("flex-shrink", "") => {
+            let n = v.parse::<f32>().ok()?;
+            if !n.is_finite() || n < 0. {
+                return None;
+            }
+            style.shrink = Some(n);
+        }
+        ("flex-basis", "") => style.basis = Some(dimension()?),
+        ("flex", "") => {
+            if v == "none" {
+                style.grow = Some(0.);
+                style.shrink = Some(0.);
+                style.basis = Some(Length::Auto);
+                return Some(());
+            }
+            if v == "auto" {
+                style.grow = Some(1.);
+                style.shrink = Some(1.);
+                style.basis = Some(Length::Auto);
+                return Some(());
+            }
+            let mut grow = None;
+            let mut shrink = None;
+            let mut basis = None;
+            for token in v.split_whitespace() {
+                if let Ok(n) = token.parse::<f32>() {
+                    if grow.is_none() {
+                        grow = Some(n);
+                    } else if shrink.is_none() {
+                        shrink = Some(n);
+                    } else {
+                        return None;
+                    }
+                } else if basis.is_none() {
+                    basis = Some(token);
+                } else {
+                    return None;
+                }
+            }
+            let grow = grow.filter(|n| n.is_finite() && *n >= 0.)?;
+            style.grow = Some(grow);
+            style.shrink = Some(shrink.filter(|n| n.is_finite() && *n >= 0.).unwrap_or(1.));
+            // CSS defaults an omitted flex-basis to 0% in the shorthand.
+            style.basis = Some(match basis {
+                None => Length::Px(0.),
+                Some("auto") => Length::Auto,
+                Some(token) => {
+                    if let Some(p) = token.strip_suffix('%') {
+                        Length::Percent(p.parse::<f32>().ok()?)
+                    } else {
+                        Length::Px(px_value(token)?)
+                    }
+                }
+            });
+        }
+        ("aspect-ratio", "") => {
+            style.aspect = if v == "auto" {
+                None
+            } else {
+                let (w, h) = v.split_once('/').unwrap_or((v, "1"));
+                let w: f32 = w.trim().parse().ok()?;
+                let h: f32 = h.trim().parse().ok()?;
+                (w.is_finite() && h.is_finite() && w > 0. && h > 0.).then_some(w / h)
+            };
+        }
+        ("align-items", "") => style.align = Some(placement(v)?),
+        ("align-self", "") => style.align_self = Some(placement(v)?),
+        ("align-content", "") => style.align_content = Some(distribution(v)?),
+        ("justify-content", "") => style.justify = Some(distribution(v)?),
+        ("justify-items", "") | ("justify-self", "") => return None,
+        ("padding", "") => {
+            let values = v
+                .split_whitespace()
+                .map(px_value)
+                .collect::<Option<Vec<_>>>()?;
+            if !(1..=4).contains(&values.len()) {
+                return None;
+            }
+            style.padding = Padding::shorthand(&values);
+        }
+        ("padding-top", "") => style.padding.top = Some(px()?),
+        ("padding-right", "") => style.padding.right = Some(px()?),
+        ("padding-bottom", "") => style.padding.bottom = Some(px()?),
+        ("padding-left", "") => style.padding.left = Some(px()?),
+        ("border", "") => {
+            let edge = Edge::shorthand(border_spec(v)?);
+            style.border = Border([edge; 4]);
+        }
+        ("border-width", "") => {
+            let values = v
+                .split_whitespace()
+                .map(px_value)
+                .collect::<Option<Vec<_>>>()?;
+            if !(1..=4).contains(&values.len()) {
+                return None;
+            }
+            let widths = Padding::shorthand(&values).resolve();
+            for (edge, width) in style.border.0.iter_mut().zip(widths) {
+                edge.width = Some(width);
+            }
+        }
+        ("border-style", "") => {
+            let visible = border_style(v)?;
+            style.border.each(|edge| edge.visible = Some(visible));
+        }
+        ("outline", "") if v == "none" => {
+            style.outline_width = Some(0.);
+            style.outline_color = None;
+        }
+        ("outline", "") => {
+            let outline = Edge::shorthand(border_spec(v)?);
+            let visible = outline.visible == Some(true);
+            style.outline_width = outline.width.map(|w| if visible { w } else { 0. });
+            style.outline_color = outline.color.flatten();
+        }
+        ("outline-width", "") => style.outline_width = Some(px()?),
+        ("outline-color", "") => style.outline_color = Some(color(v)?),
+        ("outline-style", "") => {
+            if border_style(v)? {
+                style.outline_width.get_or_insert(1.);
+            } else {
+                style.outline_width = Some(0.);
+            }
+        }
+        _ if name.starts_with("border-") => {
+            // border-<side>[: -width|-color] longhands.
+            let rest = &name[7..];
+            let (side, part) = match rest.rsplit_once('-') {
+                Some((side, part)) if matches!(side, "top" | "right" | "bottom" | "left") => {
+                    (side, Some(part))
+                }
+                _ if matches!(rest, "top" | "right" | "bottom" | "left") => (rest, None),
+                _ => return None,
+            };
+            let index = match side {
+                "top" => 0,
+                "right" => 1,
+                "bottom" => 2,
+                _ => 3,
+            };
+            let edge = &mut style.border.0[index];
+            match part {
+                None => *edge = Edge::shorthand(border_spec(v)?),
+                Some("width") => edge.width = Some(px()?),
+                Some("color") => edge.color = Some(Some(color(v)?)),
+                Some("style") => edge.visible = Some(border_style(v)?),
+                _ => return None,
+            }
+        }
         _ => return None,
     }
     Some(())
+}
+
+/// Parse one margin token outside the shorthand closure (keeps borrows simple).
+fn margin_length_for(token: &str) -> Option<Length> {
+    if token == "auto" {
+        return Some(Length::Auto);
+    }
+    if let Some(p) = token.strip_suffix('%') {
+        let n = p.parse::<f32>().ok()?;
+        return n.is_finite().then_some(Length::Percent(n));
+    }
+    signed_px(token).map(Length::Px)
 }
 
 impl Rules {
@@ -201,12 +754,29 @@ impl Rules {
                 style = Style {
                     width: properties.width.or(style.width),
                     height: properties.height.or(style.height),
+                    min_width: properties.min_width.or(style.min_width),
+                    min_height: properties.min_height.or(style.min_height),
+                    max_width: properties.max_width.or(style.max_width),
+                    max_height: properties.max_height.or(style.max_height),
+                    margin: style.margin.overlay(properties.margin),
                     overflow_x: properties.overflow_x.or(style.overflow_x),
                     overflow_y: properties.overflow_y.or(style.overflow_y),
                     font: properties.font.or(style.font),
                     gap: properties.gap.or(style.gap),
+                    gap_column: properties.gap_column.or(style.gap_column),
+                    gap_row: properties.gap_row.or(style.gap_row),
                     row: properties.row.or(style.row),
-                    padding: properties.padding.or(style.padding),
+                    wrap: properties.wrap.or(style.wrap),
+                    padding: style.padding.overlay(properties.padding),
+                    align: properties.align.or(style.align),
+                    align_self: properties.align_self.or(style.align_self),
+                    align_content: properties.align_content.or(style.align_content),
+                    justify: properties.justify.or(style.justify),
+                    grow: properties.grow.or(style.grow),
+                    shrink: properties.shrink.or(style.shrink),
+                    basis: properties.basis.or(style.basis),
+                    aspect: properties.aspect.or(style.aspect),
+                    display_none: properties.display_none.or(style.display_none),
                     radius: properties.radius.or(style.radius),
                     color: properties.color.or(style.color),
                     background: properties.background.or(style.background),
@@ -214,7 +784,20 @@ impl Rules {
                     hover: properties.hover.or(style.hover),
                     focus: properties.focus.or(style.focus),
                     outline: properties.outline.or(style.outline),
-                    border: properties.border.or(style.border),
+                    outline_width: properties.outline_width.or(style.outline_width),
+                    outline_color: properties.outline_color.or(style.outline_color),
+                    border: style.border.overlay(properties.border),
+                    text_align: properties.text_align.or(style.text_align),
+                    font_weight: properties.font_weight.or(style.font_weight),
+                    font_family: properties
+                        .font_family
+                        .clone()
+                        .or_else(|| style.font_family.clone()),
+                    line_height: properties.line_height.or(style.line_height),
+                    letter_spacing: properties.letter_spacing.or(style.letter_spacing),
+                    text_underline: properties.text_underline.or(style.text_underline),
+                    text_strike: properties.text_strike.or(style.text_strike),
+                    text_nowrap: properties.text_nowrap.or(style.text_nowrap),
                 };
             }
         }

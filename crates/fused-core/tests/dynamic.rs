@@ -115,6 +115,34 @@ fn removed_branch_stops_observing_signals_before_unmount() {
 }
 
 #[test]
+fn either_swaps_branches_and_retires_the_hidden_one() {
+    let sel = Signal::new(Some(1));
+    let test = sel.clone();
+    let inner = sel.clone();
+    let mut ui = Ui::new(
+        Element::either(
+            move || test.get().is_some(),
+            move || {
+                let inner = inner.clone();
+                Element::bound_text(move || inner.get().unwrap().to_string(), 16., 0, (50., 20.))
+            },
+            || Element::label("none", 16., 0, (50., 20.)),
+        ),
+        0,
+    );
+    ui.layout((200., 200.)).unwrap();
+    assert_eq!(ui.root().children()[0].text().as_deref(), Some("1"));
+    // Flipping retires the yes-branch scope before unmount, so the stale
+    // text binding never evaluates `unwrap` on `None`.
+    sel.set(None);
+    ui.prepare().unwrap();
+    assert_eq!(ui.root().children()[0].text().as_deref(), Some("none"));
+    sel.set(Some(2));
+    ui.prepare().unwrap();
+    assert_eq!(ui.root().children()[0].text().as_deref(), Some("2"));
+}
+
+#[test]
 fn empty_branch_does_not_add_a_gap() {
     let visible = Signal::new(false);
     let source = visible.clone();

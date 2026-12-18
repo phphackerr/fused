@@ -98,9 +98,15 @@ impl Generator<'_> {
         let (width, height) = (dimension(style.width), dimension(style.height));
         let background = style.background.unwrap_or(0xffffff);
         let focus = style.focus.unwrap_or(background);
-        let border = style.border.unwrap_or(0xb8bcc4);
+        let Some((border_width, border)) = style.border.input(style.color) else {
+            return Err(Error::at(
+                at,
+                "an input needs the same border on every side",
+            ));
+        };
         let radius = style.radius.unwrap_or(4.);
-        let padding = style.padding.unwrap_or(8.);
+        let p = style.padding;
+        let padding = [p.top, p.right, p.bottom, p.left].map(|side| side.unwrap_or(8.));
         let placeholder = node.placeholder.map(|text| {
             let text = join_lines(text);
             quote!(.placeholder(#text))
@@ -121,7 +127,8 @@ impl Generator<'_> {
                 #value.clone(), #size, #color,
                 ::fused::prelude::InputStyle {
                     background: #background, focus: #focus,
-                    border: #border, radius: #radius, padding: #padding,
+                    border: #border, border_width: #border_width,
+                    radius: #radius, padding: [#(#padding),*],
                 },
             ).dimensions(#width, #height) #placeholder #submit #outline
         ))
@@ -161,7 +168,7 @@ impl Generator<'_> {
             let children = node
                 .children
                 .iter()
-                .map(|child| self.node(child, parent))
+                .map(|child| self.node(child, parent.clone()))
                 .collect::<Result<Vec<_>>>()?;
             let statements = self
                 .output
@@ -180,13 +187,62 @@ impl Generator<'_> {
         Ok(quote!(#component{#(#fields),*}.build()))
     }
 
+    /// Emit one control-flow child inside a factory so row-local state is
+    /// created only for a newly mounted key. Returns the captured setup
+    /// statements and the child's element expression.
+    fn branch(
+        &mut self,
+        child: &Node,
+        bindings: Bindings,
+        parent: Style,
+        at: usize,
+    ) -> Result<(TokenStream, TokenStream)> {
+        let start = self.output.rust.len();
+        let map_start = self.output.map.len();
+        let line = self.line;
+        let old = std::mem::replace(&mut self.bindings, bindings);
+        let result = self.expression(child, parent);
+        self.bindings = old;
+        let (_, _, child) = result?;
+        let statements = self
+            .output
+            .rust
+            .split_off(start)
+            .parse::<TokenStream>()
+            .map_err(|e| Error::at(at, e.to_string()))?;
+        self.output.map.truncate(map_start);
+        self.line = line;
+        Ok((statements, child))
+    }
+
+    fn factory(
+        &self,
+        parameter: &TokenStream,
+        statements: TokenStream,
+        child: TokenStream,
+        at: usize,
+    ) -> Result<TokenStream> {
+        let captures = self.captures(&[statements.clone(), child.clone()], at)?;
+        let body = if statements.is_empty() {
+            child
+        } else {
+            quote!({#statements #child})
+        };
+        Ok(if captures.is_empty() {
+            quote!(move|#parameter|#body)
+        } else {
+            quote!({#captures move|#parameter|#body})
+        })
+    }
+
     pub(super) fn control(&mut self, node: &Node, raw: &str, parent: Style) -> Result<TokenStream> {
         let at = node.offset;
         let parse =
             |text: &str| syn::parse_str::<Expr>(text).map_err(|e| Error::at(at, e.to_string()));
         let mut reads = Reads::new(&self.bindings);
         let mut locals = self.bindings.clone();
-        let (prefix, parameter, args, tail) = if node.tag == "each" {
+        let has_else = node.children.len() > 1;
+        if node.tag == "each" {
             let invalid = || Error::at(at, "expected {#each items as item (item.id)}");
             let (source, pattern) = raw.split_once(" as ").ok_or_else(invalid)?;
             let (item, key) = pattern
@@ -205,50 +261,39 @@ impl Generator<'_> {
             reads.visit_expr_mut(&mut source);
             let capture = reads.capture();
             let gap = parent.gap.unwrap_or_default();
-            (
-                quote!(keyed),
-                quote!(#item),
-                quote!({#capture move||#source},|#item| #key),
-                quote!(,#gap),
-            )
-        } else {
-            let mut condition = parse(raw)?;
-            reads.visit_expr_mut(&mut condition);
-            let capture = reads.capture();
-            (
-                quote!(when),
-                quote!(),
-                quote!({#capture move||#condition}),
-                quote!(),
-            )
-        };
-        // Build child statements inside a factory so row-local state is created
-        // only for a newly mounted key. The parent retains its own signal handles.
-        let start = self.output.rust.len();
-        let map_start = self.output.map.len();
-        let line = self.line;
-        let old = std::mem::replace(&mut self.bindings, locals);
-        let (_, _, child) = self.expression(&node.children[0], parent)?;
-        self.bindings = old;
-        let statements = self
-            .output
-            .rust
-            .split_off(start)
-            .parse::<TokenStream>()
-            .map_err(|e| Error::at(at, e.to_string()))?;
-        self.output.map.truncate(map_start);
-        self.line = line;
-        let captures = self.captures(&[statements.clone(), child.clone()], at)?;
-        let body = if statements.is_empty() {
-            child
-        } else {
-            quote!({#statements #child})
-        };
-        let factory = if captures.is_empty() {
-            quote!(move|#parameter|#body)
-        } else {
-            quote!({#captures move|#parameter|#body})
-        };
-        Ok(quote!(::fused::prelude::Element::#prefix(#args,#factory #tail)))
+            let (statements, child) = self.branch(&node.children[0], locals, parent.clone(), at)?;
+            let row = self.factory(&quote!(#item), statements, child, at)?;
+            if !has_else {
+                return Ok(quote!(
+                    ::fused::prelude::Element::keyed(
+                        {#capture move||#source}, |#item| #key, #row, #gap,
+                    )
+                ));
+            }
+            // `{:else}` occupies the same slot as the rows, so the tree depth
+            // stays identical between the empty and non-empty states.
+            let bindings = self.bindings.clone();
+            let (statements, child) =
+                self.branch(&node.children[1], bindings, parent.clone(), at)?;
+            let empty = self.factory(&quote!(), statements, child, at)?;
+            return Ok(quote!(
+                ::fused::prelude::Element::keyed_else(
+                    {#capture move||#source}, |#item| #key, #row, #gap, #empty,
+                )
+            ));
+        }
+        let mut condition = parse(raw)?;
+        reads.visit_expr_mut(&mut condition);
+        let capture = reads.capture();
+        let test = quote!({#capture move||#condition});
+        let (statements, child) = self.branch(&node.children[0], locals, parent.clone(), at)?;
+        let yes = self.factory(&quote!(), statements, child, at)?;
+        if !has_else {
+            return Ok(quote!(::fused::prelude::Element::when(#test,#yes)));
+        }
+        let bindings = self.bindings.clone();
+        let (statements, child) = self.branch(&node.children[1], bindings, parent.clone(), at)?;
+        let no = self.factory(&quote!(), statements, child, at)?;
+        Ok(quote!(::fused::prelude::Element::either(#test,#yes,#no)))
     }
 }

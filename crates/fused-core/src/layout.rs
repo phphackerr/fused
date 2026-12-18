@@ -40,8 +40,8 @@ pub(crate) fn layout_flex(
             } else {
                 FlexDirection::Column
             },
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
+            align_items: AlignItems::CENTER,
+            justify_content: JustifyContent::CENTER,
             gap: Size {
                 width: length(gap),
                 height: length(gap),

@@ -5,11 +5,17 @@
 mod graph;
 
 use graph::{Observer, Source};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    ops::{Deref, DerefMut},
+    rc::Rc,
+};
 
 /// A shared mutable value. Clones share both state and subscribers.
 pub struct Signal<T> {
-    value: Rc<RefCell<T>>,
+    // Guards keep the inner `Rc` as a snapshot, so reading through one never
+    // blocks a write.
+    value: Rc<RefCell<Rc<T>>>,
     source: Source,
 }
 
@@ -25,13 +31,23 @@ impl<T> Clone for Signal<T> {
 impl<T> Signal<T> {
     pub fn new(value: T) -> Self {
         Self {
-            value: Rc::new(RefCell::new(value)),
+            value: Rc::new(RefCell::new(Rc::new(value))),
             source: Source::default(),
         }
     }
+    fn snapshot(&self) -> Rc<T> {
+        self.value.borrow().clone()
+    }
+    fn replace(&self, value: T) {
+        let old = self.value.replace(Rc::new(value));
+        // Drop the old value after the borrow ends: its destructor may read
+        // this signal.
+        drop(old);
+        self.source.notify();
+    }
     pub fn with<R>(&self, read: impl FnOnce(&T) -> R) -> R {
         self.source.track();
-        read(&self.value.borrow())
+        read(&self.snapshot())
     }
     pub fn get(&self) -> T
     where
@@ -44,14 +60,70 @@ impl<T> Signal<T> {
     where
         T: PartialEq,
     {
-        if *self.value.borrow() != value {
-            self.update(|slot| *slot = value);
+        if *self.snapshot() != value {
+            self.replace(value);
         }
     }
-    /// Mutate in place and unconditionally notify after the borrow ends.
-    pub fn update(&self, write: impl FnOnce(&mut T)) {
-        write(&mut self.value.borrow_mut());
+    /// Mutate in place, notify after the borrow ends, and return the result.
+    /// The value is cloned only while a [`Guard`] still holds a snapshot.
+    pub fn update<R>(&self, write: impl FnOnce(&mut T) -> R) -> R
+    where
+        T: Clone,
+    {
+        let result = write(Rc::make_mut(&mut self.value.borrow_mut()));
         self.source.notify();
+        result
+    }
+    /// Call methods on the value, like `signal.guard().sort_by(compare)`.
+    /// Reads see the value from when the guard was created. The first mutable
+    /// access copies the value, and dropping the guard stores the copy and
+    /// notifies subscribers.
+    ///
+    /// # Panics
+    /// Dropping a guard panics if it was mutated and the signal was also
+    /// written elsewhere in the meantime, because one write would be lost.
+    pub fn guard(&self) -> Guard<'_, T> {
+        Guard {
+            signal: self,
+            original: self.snapshot(),
+            edited: None,
+        }
+    }
+}
+
+/// A short-lived view of a [`Signal`] value. See [`Signal::guard`].
+pub struct Guard<'a, T> {
+    signal: &'a Signal<T>,
+    original: Rc<T>,
+    edited: Option<T>,
+}
+
+impl<T> Deref for Guard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.edited.as_ref().unwrap_or(&self.original)
+    }
+}
+
+impl<T: Clone> DerefMut for Guard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.edited.get_or_insert_with(|| (*self.original).clone())
+    }
+}
+
+impl<T> Drop for Guard<'_, T> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        if let Some(value) = self.edited.take() {
+            assert!(
+                Rc::ptr_eq(&self.original, &self.signal.value.borrow()),
+                "state was written while a mutable call on it was still in progress; \
+                 split the expression into separate statements"
+            );
+            self.signal.replace(value);
+        }
     }
 }
 

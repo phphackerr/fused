@@ -1,16 +1,32 @@
 <script>
-    let items = state(vec![(0_u32, "Try the Tab key".to_owned())]);
-    let next = state(1_u32);
+    let items = state(Vec::<(u32, String)>::new());
+    let next = state(0_u32);
     let draft = state(String::new());
+    let path = state(String::new());
+    let ready = state(false);
+
+    fn init() {
+        path = std::env::var("FUSED_TODO_FILE").unwrap_or_else(|_| "tasks.txt".to_owned());
+        let file = path.get();
+        spawn(move || crate::load(&file)).then(move |saved| {
+            items = saved.ok().flatten().unwrap_or_else(|| vec![(0, "Try the Tab key".to_owned())]);
+            next = items.iter().map(|item| item.0 + 1).max().unwrap_or(0);
+            ready = true;
+        });
+    }
 
     fn add() {
-        items = crate::append(items, next, draft);
+        // Saving before the file is read would replace its tasks.
+        if !ready || draft.trim().is_empty() { return; }
+        items.push((next, draft.trim().to_owned()));
         next += 1;
         draft = String::new();
+        crate::save(path, items);
     }
 
     fn remove(id: u32) {
-        items = items.into_iter().filter(|item| item.0 != id).collect();
+        items.retain(|item| item.0 != id);
+        crate::save(path, items);
     }
 </script>
 
@@ -23,6 +39,8 @@
     <div class="list">
         {#each items as item (item.0)}
             <Item title={item.1} item_id={item.0} onremove={remove} />
+        {:else}
+            <p>{if ready { "Nothing here yet" } else { "Loading…" }}</p>
         {/each}
     </div>
     <p>{items.len()} left</p>
@@ -32,7 +50,7 @@
     .page { width: 100%; height: 100%; gap: 16px; background: #f4f5f7; color: #1d2330; }
     h1 { font-size: 28px; }
     .composer { flex-direction: row; gap: 8px; }
-    input { width: 300px; height: 40px; padding: 10px; border-color: #c6cbd6; border-radius: 8px; }
+    input { width: 300px; height: 40px; padding: 10px; border: 1px solid #c6cbd6; border-radius: 8px; }
     input:focus { outline-color: #3056d3; }
     button { width: 72px; height: 40px; background: #3056d3; color: white; border-radius: 8px; }
     button:hover { background: #4468de; }

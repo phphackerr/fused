@@ -2,15 +2,13 @@ use super::Canvas;
 use vello::{
     AaConfig, RenderParams,
     util::{RenderContext, RenderSurface},
-    wgpu::{PresentMode, SurfaceError, SurfaceTarget},
+    wgpu::{PresentMode, SurfaceTarget},
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
     #[error("GPU rendering failed: {0}")]
     Gpu(#[from] vello::Error),
-    #[error("Window surface unavailable: {0}")]
-    Surface(#[from] SurfaceError),
 }
 
 pub struct Renderer {
@@ -55,14 +53,21 @@ impl Renderer {
         if (width, height) != (s.config.width, s.config.height) {
             self.context.resize_surface(s, width, height);
         }
+        use vello::wgpu::CurrentSurfaceTexture;
+        let mut suboptimal = false;
         let frame = match s.surface.get_current_texture() {
-            Ok(frame) => frame,
-            Err(SurfaceError::Lost | SurfaceError::Outdated) => {
+            CurrentSurfaceTexture::Success(frame) => frame,
+            CurrentSurfaceTexture::Suboptimal(frame) => {
+                suboptimal = true;
+                frame
+            }
+            CurrentSurfaceTexture::Lost | CurrentSurfaceTexture::Outdated => {
                 self.context.resize_surface(s, width, height);
                 return Ok(false);
             }
-            Err(SurfaceError::Timeout) => return Ok(false),
-            Err(e) => return Err(e.into()),
+            CurrentSurfaceTexture::Timeout
+            | CurrentSurfaceTexture::Occluded
+            | CurrentSurfaceTexture::Validation => return Ok(false),
         };
         let gpu = &self.context.devices[s.dev_id];
         self.renderer.render_to_texture(
@@ -82,7 +87,11 @@ impl Renderer {
         s.blitter
             .copy(&gpu.device, &mut encoder, &s.target_view, &view);
         gpu.queue.submit([encoder.finish()]);
-        frame.present();
+        gpu.queue.present(frame);
+        // A surface cannot be reconfigured while one of its frames is alive.
+        if suboptimal {
+            self.context.configure_surface(s);
+        }
         Ok(true)
     }
 }

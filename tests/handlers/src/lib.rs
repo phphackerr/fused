@@ -1,0 +1,149 @@
+//! Runs compiled handlers, because generated code that merely parses can still
+//! fail to build, panic, or lose a write.
+#![cfg(test)]
+include!(concat!(env!("OUT_DIR"), "/fused.rs"));
+
+use fused::prelude::{Application, Element, PointerEvent, Ui};
+use std::time::{Duration, Instant};
+
+struct Point {
+    count: usize,
+}
+
+fn find<'a>(element: &'a Element, text: &str) -> Option<&'a Element> {
+    if element.text().as_deref() == Some(text) {
+        return Some(element);
+    }
+    element.children().iter().find_map(|c| find(c, text))
+}
+
+fn click(ui: &mut Ui, label: &str) {
+    let bounds = find(ui.root(), label).expect("button exists").bounds();
+    ui.pointer(PointerEvent::Move(
+        bounds.x + bounds.width / 2.,
+        bounds.y + bounds.height / 2.,
+    ));
+    ui.pointer(PointerEvent::Press);
+    ui.pointer(PointerEvent::Release);
+}
+
+/// Background results arrive on a later frame.
+fn wait_for(ui: &mut Ui, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        ui.prepare().unwrap();
+        if find(ui.root(), text).is_some() {
+            return;
+        }
+        if Instant::now() > deadline {
+            let shown: Vec<_> = ui.root().children().iter().map(Element::text).collect();
+            panic!("expected {text:?}, shown {shown:?}");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Click a button on a fresh app and compare the rendered state.
+fn check(button: &str, expected: &str) {
+    let mut ui = app();
+    ui.layout((800., 2000.)).unwrap();
+    click(&mut ui, button);
+    wait_for(&mut ui, expected);
+}
+
+#[test]
+fn init_can_write_from_a_background_result() {
+    let mut ui = app();
+    ui.layout((800., 2000.)).unwrap();
+    wait_for(&mut ui, "started 1");
+}
+
+#[test]
+fn repeated_reads() {
+    check("repeated_reads", "[1, 2] 4 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn push_in_match() {
+    check("push_in_match", "[1, 2, 5] 0 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn read_in_loop() {
+    check("read_in_loop", "[1, 2] 1 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn push_in_loop() {
+    check("push_in_loop", "[1, 2, 10, 20] 0 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn drain_queue() {
+    check("drain_queue", "[] 8 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn retain() {
+    check("retain", "[2] 0 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn sort_desc() {
+    check("sort_desc", "[2, 1] 0 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn write_index() {
+    check("write_index", "[9, 3] 0 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn write_field() {
+    check("write_field", "[1, 2] 0 \" n \" (4, \"tn!\") None");
+}
+
+#[test]
+fn mutable_borrow() {
+    check("mutable_borrow", "[1, 2] 0 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn iter_mut() {
+    check("iter_mut", "[2, 3] 0 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn consume() {
+    check("consume", "[1, 2] 3 \"t\" (1, \"t\") Some(1)");
+}
+
+#[test]
+fn scopes() {
+    check("scopes", "[1, 2] 1 \"1\" (1, \"t\") None");
+}
+
+#[test]
+fn macros() {
+    check("macros", "[1, 1] 8 \"2|   0|1|{count}\" (1, \"t\") None");
+}
+
+#[test]
+fn shorthand() {
+    check("shorthand", "[1, 2] 2 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn borrowed_compound() {
+    check("borrowed_compound", "[1, 2] 0 \" n nt\" (1, \"t\") None");
+}
+
+#[test]
+fn load() {
+    check("load", "[1, 2, 4] 4 \" n \" (1, \"t\") None");
+}
+
+#[test]
+fn load_nested() {
+    check("load_nested", "[1, 2] 2 \" n \" (1, \"t\") None");
+}
