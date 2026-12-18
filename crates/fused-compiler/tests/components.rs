@@ -74,3 +74,41 @@ fn generated_lines_map_to_the_original_component() {
     assert!(compiled.rust.contains("update"));
     assert!(!compiled.map.is_empty());
 }
+
+#[test]
+fn literal_braces_in_text_are_escaped_for_format() {
+    let source = "<script>let count=state(0);</script><p>a } b {count} c }</p>";
+    let compiled = compile_source(source).unwrap();
+    syn::parse_file(&compiled.rust).unwrap();
+    assert!(compiled.rust.contains("}}"));
+}
+
+#[test]
+fn nested_backgrounds_and_radii_reach_the_renderer() {
+    let output=compile_source("<div><div><p>hello</p></div></div><style>div {background: #112233; border-radius: 14px;} p {background: white; border-radius: 8px;}</style>").unwrap();
+    let code = output.rust.replace(' ', "");
+    assert_eq!(code.matches("surface(1122867u32,14f32)").count(), 2);
+    assert!(code.contains("surface(16777215u32,8f32)"));
+}
+
+#[test]
+fn slot_inside_control_flow_is_a_factory_call() {
+    let source = "<script>let show=state(true);</script><div>{#if show}<slot />{/if}</div>";
+    let compiled = compile_source(source).unwrap();
+    syn::parse_file(&compiled.rust).unwrap();
+    let compact = compiled.rust.replace(' ', "");
+    assert!(compact.contains("(__fused_slot)()"));
+}
+
+#[test]
+fn component_inputs_and_list_keys_are_checked() {
+    for source in [
+        "<script>let n=state(1); let x=derived(n*2);</script><Child bind:value={x} />",
+        "<Child count={1} count={2} />",
+        "<div>{#each rows as row}<p>{row}</p>{/each}</div>",
+        "<div>{#if true}<p>hello</p>{/each}</div>",
+        "<script>let title=prop();</script><p>{title}</p>",
+    ] {
+        failure(source);
+    }
+}

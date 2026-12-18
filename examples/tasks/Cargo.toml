@@ -1,0 +1,12 @@
+[package]
+name = "fused-tasks"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fused.workspace = true
+
+[build-dependencies]
+fused-compiler.workspace = true

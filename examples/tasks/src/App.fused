@@ -1,0 +1,35 @@
+<script>
+    let tasks = state(vec![(1_u32, "Review layout"), (2, "Test bindings"), (3, "Ship release")]);
+    let show = state(true);
+
+    fn reverse() {
+        tasks = tasks.into_iter().rev().collect();
+    }
+
+    fn remove(id: u32) {
+        tasks = tasks.into_iter().filter(|task| task.0 != id).collect();
+    }
+</script>
+
+<div>
+    <h1>Release checklist</h1>
+    <Controls bind:show={show} onreverse={reverse}>
+        <p>{tasks.len()} tasks</p>
+    </Controls>
+    {#if show}
+        <div class="list">
+            {#each tasks as task (task.0)}
+                <Task title={task.1.to_owned()} task_id={task.0} onremove={remove} />
+            {/each}
+        </div>
+    {/if}
+    {#if tasks.is_empty()}
+        <p>All tasks removed</p>
+    {/if}
+</div>
+
+<style>
+    div { gap: 14px; background: #f7f6f1; color: #242422; }
+    h1 { font-size: 26px; width: 320px; }
+    .list { gap: 10px; }
+</style>

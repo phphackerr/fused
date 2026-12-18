@@ -8,6 +8,8 @@ pub struct Component<'a> {
 }
 
 pub struct Node<'a> {
+    pub props: Vec<(&'a str, &'a str, bool)>,
+    pub directive: Option<&'a str>,
     pub offset: usize,
     pub tag: &'a str,
     pub class: Option<&'a str>,
@@ -19,6 +21,20 @@ pub struct Node<'a> {
 pub enum Part<'a> {
     Static(&'a str),
     Expr(&'a str),
+}
+
+impl Node<'_> {
+    pub fn has_slot(&self) -> bool {
+        self.tag == "slot" || self.children.iter().any(Self::has_slot)
+    }
+    pub fn references(&self, out: &mut Vec<String>) {
+        if self.tag.as_bytes()[0].is_ascii_uppercase() {
+            out.push(self.tag.to_string())
+        }
+        for child in &self.children {
+            child.references(out)
+        }
+    }
 }
 
 struct Cursor<'a> {
@@ -62,7 +78,7 @@ impl<'a> Cursor<'a> {
         self.pos += self
             .rest()
             .bytes()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'-')
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(*c, b'-' | b'_'))
             .count();
         if self.pos == start {
             return Err(Error::at(start, "expected name"));
@@ -104,12 +120,36 @@ impl<'a> Cursor<'a> {
         if depth > 128 {
             return Err(Error::at(offset, "template nesting exceeds 128 levels"));
         }
+        if self.take("{#") {
+            let tag = self.name()?;
+            if !matches!(tag, "if" | "each") {
+                return Err(Error::at(offset, "expected #if or #each"));
+            }
+            let directive = self.rust(false)?.trim();
+            self.skip();
+            let child = self.node(depth + 1)?;
+            self.skip();
+            self.expect(&format!("{{/{tag}}}"))?;
+            return Ok(Node {
+                offset,
+                tag,
+                props: vec![],
+                directive: Some(directive),
+                class: None,
+                click: None,
+                children: vec![child],
+                text: vec![],
+            });
+        }
         self.expect("<")?;
         let tag = self.name()?;
-        if !matches!(tag, "div" | "h1" | "p" | "span" | "button") {
+        let custom = tag.as_bytes()[0].is_ascii_uppercase() && !tag.contains('-');
+        if !custom && !matches!(tag, "div" | "h1" | "p" | "span" | "button" | "slot") {
             return Err(Error::at(offset, format!("unsupported element <{tag}>")));
         }
         let mut node = Node {
+            props: vec![],
+            directive: None,
             offset,
             tag,
             class: None,
@@ -119,14 +159,31 @@ impl<'a> Cursor<'a> {
         };
         loop {
             self.skip();
+            if (custom || tag == "slot") && self.take("/>") {
+                return Ok(node);
+            }
+            if tag == "slot" {
+                return Err(Error::at(offset, "expected <slot />"));
+            }
             if self.take(">") {
                 break;
             }
             let at = self.pos;
+            let bind = custom && self.take("bind:");
             let name = self.name()?;
             self.skip();
             self.expect("=")?;
             self.skip();
+            if custom {
+                if node.props.iter().any(|(n, _, _)| *n == name)
+                    || syn::parse_str::<syn::Ident>(name).is_err()
+                {
+                    return Err(Error::at(at, "invalid or duplicate prop"));
+                }
+                self.expect("{")?;
+                node.props.push((name, self.rust(false)?.trim(), bind));
+                continue;
+            }
             match name {
                 "class" if node.class.is_none() => {
                     self.expect("\"")?;
@@ -144,7 +201,7 @@ impl<'a> Cursor<'a> {
                 }
             }
         }
-        if tag == "div" {
+        if tag == "div" || custom {
             self.skip();
             while !self.rest().starts_with("</") {
                 node.children.push(self.node(depth + 1)?);

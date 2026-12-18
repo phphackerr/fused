@@ -22,6 +22,10 @@ pub enum WindowError {
 }
 
 pub trait Application {
+    /// Apply pending structural changes before drawing a frame.
+    fn prepare(&mut self) -> Result<(), WindowError> {
+        Ok(())
+    }
     /// Connect reactive bindings to the current window without keeping it alive.
     fn on_redraw_ready(&mut self, _request: std::rc::Rc<dyn Fn()>) {}
     fn layout(&mut self, viewport: (f32, f32)) -> Result<(), WindowError>;
@@ -118,6 +122,7 @@ impl<A: Application> Host<A> {
                 if size.width == 0 || size.height == 0 {
                     return Ok(());
                 }
+                self.app.prepare()?;
                 self.canvas
                     .begin(window.scale_factor(), self.app.background());
                 self.app.draw(&mut self.canvas);

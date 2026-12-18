@@ -8,9 +8,12 @@ use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use syn::{Expr, Item, Pat, Stmt, spanned::Spanned, visit_mut::VisitMut};
+mod component;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Bindings {
+    inputs: Vec<TokenStream>,
+    events: Vec<Ident>,
     // true denotes writable state; derived values are read-only.
     fields: BTreeMap<String, bool>,
     handlers: BTreeMap<String, TokenStream>,
@@ -82,7 +85,11 @@ impl Generator<'_> {
             };
             match stmt {
                 Stmt::Local(local) => {
-                    let Pat::Ident(name) = local.pat else {
+                    let (pattern, ty) = match local.pat {
+                        Pat::Type(p) => (*p.pat, Some(p.ty)),
+                        p => (p, None),
+                    };
+                    let Pat::Ident(name) = pattern else {
                         return Err(invalid());
                     };
                     let id = name.ident;
@@ -93,8 +100,20 @@ impl Generator<'_> {
                     let Expr::Path(kind) = *call.func else {
                         return Err(invalid());
                     };
+                    if call.args.is_empty()
+                        && (kind.path.is_ident("prop")
+                            || kind.path.is_ident("binding")
+                            || kind.path.is_ident("event"))
+                    {
+                        self.input(at, id, ty.as_deref(), &kind.path)?;
+                        continue;
+                    }
+                    if ty.is_some() {
+                        return Err(invalid());
+                    }
                     if call.args.len() != 1
                         || self.bindings.fields.contains_key(&id.to_string())
+                        || self.bindings.handlers.contains_key(&id.to_string())
                         || id.to_string().starts_with("__fused")
                     {
                         return Err(invalid());
@@ -121,12 +140,33 @@ impl Generator<'_> {
         for f in functions {
             let at = pos(f.span());
             let name = f.sig.ident.to_string();
-            if !f.sig.inputs.is_empty()
+            if f.sig.inputs.len() > 1
                 || f.sig.asyncness.is_some()
                 || !matches!(f.sig.output, syn::ReturnType::Default)
                 || self.bindings.handlers.contains_key(&name)
+                || self.bindings.fields.contains_key(&name)
             {
-                return Err(Error::at(at, "expected a unique synchronous fn handler()"));
+                return Err(Error::at(
+                    at,
+                    "expected a synchronous handler with zero or one argument",
+                ));
+            }
+            let args = &f.sig.inputs;
+            if let Some(arg) = args.first() {
+                let syn::FnArg::Typed(arg) = arg else {
+                    return Err(Error::at(at, "expected a typed handler parameter"));
+                };
+                let Pat::Ident(param) = arg.pat.as_ref() else {
+                    return Err(Error::at(at, "expected a named handler parameter"));
+                };
+                if self.bindings.fields.contains_key(&param.ident.to_string())
+                    || self.bindings.events.contains(&param.ident)
+                {
+                    return Err(Error::at(
+                        at,
+                        "handler parameter shadows a component binding",
+                    ));
+                }
             }
             let mut reads = Reads::new(&self.bindings);
             let mut body = TokenStream::new();
@@ -138,6 +178,19 @@ impl Generator<'_> {
                     return Err(invalid());
                 };
                 let (lhs, mut rhs, op) = match expr {
+                    Expr::Call(mut call) => {
+                        if let Expr::Path(path) = call.func.as_ref()
+                            && let Some(id) = path.path.get_ident()
+                            && self.bindings.events.contains(id)
+                        {
+                            reads.used.insert(id.clone());
+                        }
+                        for argument in &mut call.args {
+                            reads.visit_expr_mut(argument)
+                        }
+                        body.extend(quote!(#call;));
+                        continue;
+                    }
                     Expr::Assign(a) => (a.left, a.right, None),
                     Expr::Binary(b)
                         if matches!(b.op, syn::BinOp::AddAssign(_) | syn::BinOp::SubAssign(_)) =>
@@ -164,15 +217,30 @@ impl Generator<'_> {
                 }
             }
             let captures = reads.capture();
-            self.bindings
-                .handlers
-                .insert(name, quote!({#captures move||{#body}}));
+            self.bindings.handlers.insert(
+                name,
+                quote!({#captures move|#args|::fused::prelude::batch(||{#body})}),
+            );
         }
         Ok(())
     }
 
     fn node(&mut self, node: &Node, parent: Style) -> Result<Ident> {
+        let (id, at, code) = self.expression(node, parent)?;
+        self.emit(at, quote!(let #id=#code;));
+        Ok(id)
+    }
+
+    fn expression(&mut self, node: &Node, parent: Style) -> Result<(Ident, usize, TokenStream)> {
         let style = self.rules.resolve(node, parent);
+        if node.tag != "div"
+            && (style.padding.is_some() || style.row.is_some() || style.gap.is_some())
+        {
+            return Err(Error::at(
+                node.offset,
+                "padding, gap and flex-direction require a div",
+            ));
+        }
         let id = format_ident!("__fused_node_{}", self.next);
         self.next += 1;
         let width = style.width.unwrap_or(230.);
@@ -181,21 +249,57 @@ impl Generator<'_> {
         let color = style.color.unwrap_or(0);
         let element = quote!(::fused::prelude::Element);
         let mut at = node.offset;
-        let code = if node.tag == "div" {
+        let code = if let Some(directive) = node.directive {
+            self.control(node, directive, parent)?
+        } else if node.tag == "slot" {
+            quote!((__fused_slot)())
+        } else if node.tag.as_bytes()[0].is_ascii_uppercase() {
+            self.component(node, parent)?
+        } else if node.tag == "div" {
             let children = node
                 .children
                 .iter()
                 .map(|child| self.node(child, style))
                 .collect::<Result<Vec<_>>>()?;
             let gap = style.gap.unwrap_or_default();
-            quote!(#element::column([#(#children),*],#gap))
+            let group = if style.row == Some(true) {
+                quote!(row)
+            } else {
+                quote!(column)
+            };
+            let mut code = quote!(#element::#group([#(#children),*],#gap));
+            if let Some(padding) = style.padding {
+                code = quote!(#code.padded(#padding));
+            }
+            if let Some(background) = style.background {
+                let radius = style.radius.unwrap_or_default();
+                code = quote!(#code.surface(#background,#radius));
+            }
+            if style.width.is_some() || style.height.is_some() {
+                let width = style.width.map_or_else(
+                    || quote!(::core::option::Option::None),
+                    |w| quote!(::core::option::Option::Some(#w)),
+                );
+                let height = style.height.map_or_else(
+                    || quote!(::core::option::Option::None),
+                    |h| quote!(::core::option::Option::Some(#h)),
+                );
+                code = quote!(#code.sized(#width,#height));
+            }
+            code
         } else {
             let mut reads = Reads::new(&self.bindings);
             let mut pattern = String::new();
+            // `format!` treats braces as placeholders, so literal braces in
+            // the text must be doubled in the pattern used for interpolation.
+            let mut format_pattern = String::new();
             let mut expressions = Vec::new();
             for part in &node.text {
                 match part {
-                    Part::Static(text) => pattern.push_str(text),
+                    Part::Static(text) => {
+                        pattern.push_str(text);
+                        format_pattern.push_str(&text.replace('{', "{{").replace('}', "}}"));
+                    }
                     Part::Expr(raw) => {
                         at = raw.as_ptr() as usize - self.source.as_ptr() as usize;
                         let mut expr = syn::parse_str::<Expr>(raw)
@@ -203,10 +307,12 @@ impl Generator<'_> {
                         reads.visit_expr_mut(&mut expr);
                         expressions.push(expr);
                         pattern.push_str("{}");
+                        format_pattern.push_str("{}");
                     }
                 }
             }
             let pattern = pattern.trim();
+            let format_pattern = format_pattern.trim();
             if node.tag == "button" {
                 if !expressions.is_empty() {
                     return Err(Error::at(at, "button labels must be static"));
@@ -226,19 +332,36 @@ impl Generator<'_> {
                 let pressed = style.active.unwrap_or(hover);
                 let radius = style.radius.unwrap_or_default();
                 quote!(#element::button(#pattern,#size,#color,(#width,#height),::fused::prelude::ButtonStyle{normal:#normal,hover:#hover,pressed:#pressed,radius:#radius},#action))
-            } else if expressions.is_empty() {
-                quote!(#element::label(#pattern,#size,#color,(#width,#height)))
             } else {
-                let captures = reads.capture();
-                quote!({#captures #element::bound_text(move||format!(#pattern,#(#expressions),*),#size,#color,(#width,#height))})
+                let mut code = if expressions.is_empty() {
+                    quote!(#element::label(#pattern,#size,#color,(#width,#height)))
+                } else {
+                    let captures = reads.capture();
+                    let text = if let [expr] = expressions.as_slice()
+                        && format_pattern == "{}"
+                    {
+                        quote!(::std::string::ToString::to_string(&(#expr)))
+                    } else {
+                        quote!(format!(#format_pattern,#(#expressions),*))
+                    };
+                    quote!({#captures #element::bound_text(move||#text,#size,#color,(#width,#height))})
+                };
+                if let Some(background) = style.background {
+                    let radius = style.radius.unwrap_or_default();
+                    code = quote!(#code.surface(#background,#radius));
+                }
+                code
             }
         };
-        self.emit(at, quote!(let #id=#code;));
-        Ok(id)
+        Ok((id, at, code))
     }
 }
 
 pub fn generate(source: &str, c: Component) -> Result<Output> {
+    generate_named(source, c, None)
+}
+
+pub(crate) fn generate_named(source: &str, c: Component, name: Option<&str>) -> Result<Output> {
     let rules = Rules::parse(
         c.style,
         c.style.as_ptr() as usize - source.as_ptr() as usize,
@@ -259,6 +382,34 @@ pub fn generate(source: &str, c: Component) -> Result<Output> {
         },
     };
     g.script(c.script)?;
+    if let Some(name) = name {
+        let props = format_ident!("__Fused{}", name);
+        let fields = &g.bindings.inputs;
+        let slot = if c.root.has_slot() {
+            quote!(__fused_slot: ::std::rc::Rc<dyn Fn() -> ::fused::prelude::Element>)
+        } else {
+            quote!()
+        };
+        let unpack = if c.root.has_slot() {
+            "let __fused_slot=self.__fused_slot;"
+        } else {
+            ""
+        };
+        let header = quote!(struct #props{#(#fields,)* #slot});
+        let signature = format!(
+            "{header} impl {props} {{ fn build(self) -> ::fused::prelude::Element {{ {unpack}\n"
+        );
+        let end = g.output.rust.find('\n').unwrap() + 1;
+        g.output.rust.replace_range(..end, &signature);
+    } else if !g.bindings.inputs.is_empty() {
+        return Err(Error::at(0, "entry component cannot have props"));
+    }
+    if name.is_some() {
+        let (_, at, expr) = g.expression(&c.root, Style::default())?;
+        g.emit(at, expr);
+        g.output.rust.push_str("}}\n");
+        return Ok(g.output);
+    }
     let root = g.node(&c.root, Style::default())?;
     g.emit(
         c.root.offset,

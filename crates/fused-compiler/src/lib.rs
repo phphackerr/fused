@@ -50,17 +50,73 @@ pub fn compile_source(source: &str) -> Result<Output> {
 
 /// Build script entry point. Emits a factory named `app` into OUT_DIR.
 pub fn compile(path: impl AsRef<Path>) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let path = path.as_ref();
-    println!("cargo::rerun-if-changed={}", path.display());
-    let source = fs::read_to_string(path)?;
-    let output = compile_source(&source).map_err(|e| {
-        let (line, col) = e.location(&source);
-        format!("{}:{line}:{col}: {e}", path.display())
-    })?;
     let dir = std::path::PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo OUT_DIR")?);
-    fs::write(dir.join("fused.rs"), output.rust)?;
+    let mut visited = std::collections::BTreeSet::new();
+    let mut stack = Vec::new();
+    compile_file(path.as_ref(), None, &dir, &mut visited, &mut stack)
+}
+
+fn compile_file(
+    path: &Path,
+    name: Option<&str>,
+    dir: &Path,
+    visited: &mut std::collections::BTreeSet<String>,
+    stack: &mut Vec<String>,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or("invalid component filename")?
+        .to_owned();
+    if stack.contains(&stem) {
+        return Err(format!("cyclic component import: {} -> {stem}", stack.join(" -> ")).into());
+    }
+    if !visited.insert(stem.clone()) {
+        return Ok(());
+    }
+    stack.push(stem);
+    println!("cargo::rerun-if-changed={}", path.display());
+    let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut references = Vec::new();
+    let mut output = parser::parse(&source)
+        .and_then(|c| {
+            if name.is_none() && c.root.has_slot() {
+                return Err(Error::at(
+                    c.root.offset,
+                    "entry component cannot contain a slot",
+                ));
+            }
+            c.root.references(&mut references);
+            codegen::generate_named(&source, c, name)
+        })
+        .map_err(|e| {
+            let (line, col) = e.location(&source);
+            format!("{}:{line}:{col}: {e}", path.display())
+        })?;
+    for child in references {
+        compile_file(
+            &path.with_file_name(format!("{child}.fused")),
+            Some(&child),
+            dir,
+            visited,
+            stack,
+        )?;
+    }
+    stack.pop();
+    if name.is_none() {
+        for child in visited
+            .iter()
+            .filter(|s| Some(s.as_str()) != path.file_stem().and_then(|s| s.to_str()))
+        {
+            output
+                .rust
+                .push_str(&format!("include!(\"component_{child}.rs\");\n"));
+        }
+    }
+    let file = name.map_or_else(|| "fused".to_owned(), |name| format!("component_{name}"));
+    fs::write(dir.join(format!("{file}.rs")), output.rust)?;
     fs::write(
-        dir.join("fused.map"),
+        dir.join(format!("{file}.map")),
         format!("{}\n{}", path.display(), output.map),
     )?;
     Ok(())

@@ -1,0 +1,23 @@
+<script>
+    let show = state(true);
+    let count = state(0_u32);
+
+    fn toggle() {
+        show = !show;
+        count += 1;
+    }
+</script>
+
+<div>
+    <Panel title={"Panel".to_owned()} bind:visible={show}>
+        <p>} tail {count}</p>
+    </Panel>
+    <button onclick={toggle}>Toggle</button>
+</div>
+
+<style>
+    div { gap: 12px; }
+    p { background: #ffffff; border-radius: 8px; width: 200px; height: 30px; }
+    button { width: 200px; height: 40px; border-radius: 10px; background: #33342f; color: white; }
+    button:hover { background: #50524a; }
+</style>

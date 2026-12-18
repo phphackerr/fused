@@ -4,5 +4,5 @@ pub mod prelude {
         Application, ButtonState, ButtonStyle, Canvas, Element, NodeId, PointerEvent, Rect, Text,
         Ui, WindowError, centered_column, run,
     };
-    pub use fused_reactive::{Memo, Signal, Subscription};
+    pub use fused_reactive::{Memo, Signal, Subscription, batch};
 }

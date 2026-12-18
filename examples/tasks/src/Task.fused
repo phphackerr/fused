@@ -1,0 +1,33 @@
+<script>
+    let title: String = prop();
+    let task_id: u32 = prop();
+    let onremove: u32 = event();
+    let done = state(false);
+
+    fn toggle() {
+        done = !done;
+    }
+    fn remove() {
+        onremove(task_id);
+    }
+</script>
+
+<div>
+    <p>{if done { "Done" } else { "Open" }} · {title}</p>
+    <div class="actions">
+        <button onclick={toggle}>Toggle status</button>
+        <button class="remove" onclick={remove}>Remove</button>
+    </div>
+</div>
+
+<style>
+    div { gap: 4px; }
+    p { width: 300px; color: #282924; }
+    .actions { flex-direction: row; gap: 8px; padding: 4px; }
+    button { width: 132px; height: 34px; border-radius: 9px; color: white; background: #227360; }
+    button:hover { background: #29816c; }
+    button:active { background: #185548; }
+    .remove { background: #f5ded6; color: #963a21; }
+    .remove:hover { background: #f3ccbf; }
+    .remove:active { background: #eeb6a5; }
+</style>

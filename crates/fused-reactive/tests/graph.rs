@@ -47,6 +47,21 @@ fn diamond_publishes_one_consistent_snapshot_and_unsubscribes() {
 }
 
 #[test]
+fn batch_delivers_one_consistent_snapshot() {
+    let a = Signal::new(0);
+    let b = Signal::new(0);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    let (ra, rb) = (a.clone(), b.clone());
+    let _sub = Subscription::new(move || sink.borrow_mut().push((ra.get(), rb.get())));
+    fused_reactive::batch(|| {
+        a.set(1);
+        b.set(2);
+    });
+    assert_eq!(*log.borrow(), [(0, 0), (1, 2)]);
+}
+
+#[test]
 fn nested_writes_are_delivered_after_the_current_callback() {
     let a = Signal::new(0);
     let b = Signal::new(0);
@@ -58,4 +73,16 @@ fn nested_writes_are_delivered_after_the_current_callback() {
     let _writer = Subscription::new(move || b.set(input.get() + 1));
     a.set(10);
     assert_eq!(out.get(), 11);
+}
+
+#[test]
+fn batch_depth_recovers_after_unwind() {
+    let n = Signal::new(0);
+    let value = n.clone();
+    let seen = Rc::new(Cell::new(0));
+    let sink = seen.clone();
+    let _sub = Subscription::new(move || sink.set(value.get()));
+    let _ = std::panic::catch_unwind(|| fused_reactive::batch(|| panic!("interrupted handler")));
+    n.set(42);
+    assert_eq!(seen.get(), 42);
 }

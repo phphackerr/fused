@@ -2,7 +2,7 @@
 
 Fused is a native GUI framework for Rust. Developers describe interfaces in single-file `.fused` components, write application logic in Rust, and style elements with CSS. The application opens a native window and draws its own UI without a WebView, Chromium, JavaScript, or a separate frontend server.
 
-**Project status.** The workspace defines twelve framework crates and a compiled counter example under `MIT OR Apache-2.0`. Native rendering and a retained Rust UI with reactive text bindings are available in the workspace. The compiler supports the subset documented below. The remaining syntax and developer commands are design targets. Published 0.0.1 packages are placeholders.
+**Project status.** The workspace defines twelve framework crates and three compiled examples under `MIT OR Apache-2.0`. Native rendering and a retained Rust UI with reactive text bindings are available in the workspace. The compiler supports the subset documented below. The remaining syntax and developer commands are design targets. Published 0.0.1 packages are placeholders.
 
 ## Running the native example
 
@@ -14,7 +14,7 @@ The application receives logical coordinates. The window layer converts physical
 
 The counter builds a nested tree of fixed-size elements once. Each element owns a stable `NodeId`. A button handler writes a `Signal<u64>`, and a lazy `Memo` computes twice its value. `Element::bound_text` keeps a subscription alive for the lifetime of its node. Each evaluation tracks the signals and memos it actually reads. Dropping a subtree disconnects its bindings.
 
-Updates run synchronously on the UI thread. The runtime invalidates dependent memos before delivering subscriptions. A changed string evicts only its own shaped text and requests a redraw. Unchanged labels reuse their cached glyph layout. The renderer still records and presents a full scene per frame. Automatic content sizing, dynamic list reconciliation, and partial GPU repainting are outside the current implementation.
+Updates run synchronously on the UI thread. The runtime invalidates dependent memos before delivering subscriptions. A changed string evicts only its own shaped text and requests a redraw. Unchanged labels reuse their cached glyph layout. The renderer still records and presents a full scene per frame. Automatic content sizing and partial GPU repainting are outside the current implementation.
 
 Run `cargo test --workspace --all-features --all-targets --locked` to include the counter interaction test.
 
@@ -24,12 +24,34 @@ Run `cargo run -p fused-counter` to build [App.fused](examples/counter/src/App.f
 
 The current implementation accepts the following subset.
 
-- An optional inline script, one root element, and an optional trailing style block. A `div` contains a centered column of elements. Text elements (`h1`, `p`, `span`) accept plain text and Rust expressions in braces. Buttons have static labels and an `onclick={handler}` attribute.
-- Declare state with `let count = state(0_u64);` and computed values with `let doubled = derived(count * 2);`. Reference earlier bindings by name in derived values. A synchronous, zero-argument handler can assign to state with `=`, `+=`, and `-=`. Use simple expressions without local shadowing or macros that capture reactive names.
-- Tag and class selectors apply within the current component. The compiler evaluates CSS with Lightning CSS and emits numeric arguments for the Rust constructors. Supported styles include an opaque root background, centered column gaps, inherited color and font size, fixed text and button dimensions, button radius, and button backgrounds for normal, hover, and active states. Use pixel lengths. The runtime has no CSS parser dependency.
+- An optional inline script, one root element, and an optional trailing style block. A `div` lays out a centered column by default and accepts `flex-direction: row`, `gap`, and uniform pixel `padding`. Explicit container sizes include padding. Text elements (`h1`, `p`, `span`) accept plain text and Rust expressions in braces. Buttons have static labels and an `onclick={handler}` attribute.
+- Declare state with `let count = state(0_u64);` and computed values with `let doubled = derived(count * 2);`. Reference earlier bindings by name in derived values. A synchronous handler accepts zero or one typed parameter, can call a Rust function or an event callback, and can assign to state with `=`, `+=`, and `-=`. Use simple expressions without local shadowing or macros that capture reactive names.
+- Tag and class selectors apply within the current component. The compiler evaluates CSS with Lightning CSS and emits numeric arguments for the Rust constructors. Supported styles include opaque backgrounds and corner radii on containers and labels, inherited color and font size, fixed pixel dimensions, button radius, and button backgrounds for normal, hover, and active states. Use pixel lengths. The runtime has no CSS parser dependency.
 - `fused.map` starts with the input path. Each subsequent row contains the generated line, input line, and input column, all one-based. This is a statement-level mapping. A single generated statement can contain several expressions. The compiler reports its own errors at source locations. Translating rustc JSON diagnostics through the map remains work for the CLI and LSP.
 
 The following design sections also describe features beyond this subset. For external scripts, evaluate a generated bindings contract that lets rust-analyzer handle ordinary Rust modules directly. For devices without the required GPU support, evaluate a software renderer behind the drawing API. Neither extension is implemented yet.
+
+## Components and keyed lists
+
+Run `cargo run -p fused-tasks` to try the [release checklist](examples/tasks/src/App.fused). Click **Toggle status** on one task and then **Reverse order**. The status follows the task key. **Remove** sends the selected task ID to the parent and drops that row and its subscriptions. **Show / hide** unmounts the entire list, so showing it again creates new row-local state.
+
+The build script resolves a capitalized tag such as `<Task />` to a sibling `Task.fused` file. It tracks each reachable source once, rejects cyclic references, and emits separate Rust files and source maps. Each component resolves its own style rules. The generated Rust struct checks required prop names and types at build time.
+
+| Child declaration | Parent syntax | Semantics |
+| --- | --- | --- |
+| `let title: String = prop();` | `title={task.1.to_owned()}` | Read-only reactive value |
+| `let show: bool = binding();` | `bind:show={show}` | Shared writable signal |
+| `let onreverse = event();` | `onreverse={reverse}` | Zero-argument callback |
+| `let onremove: u32 = event();` | `onremove={remove}` | Invoke `onremove(task_id)` to pass a typed ID to the parent |
+| `<slot />` | Children inside `<Controls>…</Controls>` | One required default slot built in the parent scope |
+
+Use `{#if show}…{/if}` for a conditional subtree and `{#each tasks as task (task.0)}…{/each}` for a keyed vector. Each block accepts a single child. Use a div to group siblings. Keys must be unique and ordered. The key expression receives a reference to the item and returns an owned key. A duplicate key rejects that snapshot and emits a diagnostic. The latest valid snapshot stays in effect. Named slots, else branches and optional prop defaults are still design targets.
+
+Button handlers run inside `batch`. Reads see current signal values, and subscriptions run after the outermost batch finishes. Outside a batch, individual writes deliver notifications immediately. Structural watchers run in mount order before text subscriptions, so a removed parent retires its descendants before they read invalid state. A key removed and reintroduced in separate flushes gets a fresh instance even if both writes precede the next frame.
+
+A default slot is a reusable factory. Its contents use the parent component’s bindings and styles. Run `cargo run -p fused-slot` to see the slot unmount and remount inside a condition.
+
+The UI thread queues the latest list snapshot and reconciles it during layout or `Application::prepare` before drawing. Rust callers that drive a UI without the window host must invoke this method after structural changes. Reordering moves existing elements, updating row data writes into the retained row signal, and removal drops the subtree. The Rust API `Element::on_mount` runs at first placement and returns a cleanup callback that runs when the element drops.
 
 ## Design principles
 

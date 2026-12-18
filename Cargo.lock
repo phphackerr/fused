@@ -704,8 +704,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fused-slot"
+version = "0.0.1"
+dependencies = [
+ "fused",
+ "fused-compiler",
+]
+
+[[package]]
 name = "fused-style"
 version = "0.0.1"
+
+[[package]]
+name = "fused-tasks"
+version = "0.0.1"
+dependencies = [
+ "fused",
+ "fused-compiler",
+]
 
 [[package]]
 name = "fused-ui"

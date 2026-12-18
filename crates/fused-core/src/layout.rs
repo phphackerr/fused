@@ -8,14 +8,15 @@ pub fn centered_column<const N: usize>(
     gap: f32,
 ) -> Result<[Rect; N], taffy::TaffyError> {
     let mut result = [Rect::default(); N];
-    layout_column(viewport, &sizes, gap, &mut result)?;
+    layout_flex(viewport, &sizes, gap, false, &mut result)?;
     Ok(result)
 }
 
-pub(crate) fn layout_column(
+pub(crate) fn layout_flex(
     viewport: (f32, f32),
     sizes: &[(f32, f32)],
     gap: f32,
+    row: bool,
     result: &mut [Rect],
 ) -> Result<(), taffy::TaffyError> {
     let mut tree = TaffyTree::<()>::with_capacity(sizes.len() + 1);
@@ -34,11 +35,15 @@ pub(crate) fn layout_column(
     let root = tree.new_with_children(
         Style {
             display: Display::Flex,
-            flex_direction: FlexDirection::Column,
+            flex_direction: if row {
+                FlexDirection::Row
+            } else {
+                FlexDirection::Column
+            },
             align_items: Some(AlignItems::Center),
             justify_content: Some(JustifyContent::Center),
             gap: Size {
-                width: zero(),
+                width: length(gap),
                 height: length(gap),
             },
             size: Size {

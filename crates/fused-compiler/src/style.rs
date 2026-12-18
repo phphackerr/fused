@@ -12,6 +12,8 @@ pub struct Style {
     pub height: Option<f32>,
     pub font: Option<f32>,
     pub gap: Option<f32>,
+    pub row: Option<bool>,
+    pub padding: Option<f32>,
     pub radius: Option<f32>,
     pub color: Option<u32>,
     pub background: Option<u32>,
@@ -55,7 +57,8 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
         ("gap", "") => style.gap = Some(px()?),
         ("border-radius", "") => style.radius = Some(px()?),
         ("display", "") if v == "flex" => {}
-        ("flex-direction", "") if v == "column" => {}
+        ("flex-direction", "") if matches!(v, "row" | "column") => style.row = Some(v == "row"),
+        ("padding", "") => style.padding = Some(px()?),
         ("align-items" | "justify-content", "") if v == "center" => {}
         _ => return None,
     }
@@ -140,6 +143,8 @@ impl Rules {
                     height: properties.height.or(style.height),
                     font: properties.font.or(style.font),
                     gap: properties.gap.or(style.gap),
+                    row: properties.row.or(style.row),
+                    padding: properties.padding.or(style.padding),
                     radius: properties.radius.or(style.radius),
                     color: properties.color.or(style.color),
                     background: properties.background.or(style.background),
