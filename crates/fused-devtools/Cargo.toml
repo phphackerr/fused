@@ -1,0 +1,10 @@
+[package]
+name = "fused-devtools"
+description = "Runtime inspection and debugging tools for Fused applications."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+fused-core.workspace = true

@@ -1,7 +1,10 @@
 [package]
 name = "fused-compiler"
+description = "Parsing, analysis, diagnostics, and Rust code generation for .fused components."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-description = "Parser and Rust code generator for .fused files."
 license.workspace = true
+
+[dependencies]
+fused-style.workspace = true

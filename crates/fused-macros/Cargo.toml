@@ -1,0 +1,13 @@
+[package]
+name = "fused-macros"
+description = "Procedural macros for compiling Fused components."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+fused-compiler.workspace = true

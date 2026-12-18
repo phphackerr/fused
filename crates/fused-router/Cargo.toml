@@ -1,0 +1,10 @@
+[package]
+name = "fused-router"
+description = "Navigation, route matching, and reactive route state."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+fused-reactive.workspace = true

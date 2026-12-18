@@ -1,1 +1,1 @@
-//! Fused runtime for DOM management, event handling, and rendering.
+//! Native window lifecycle, element tree, event dispatch, and layout coordination.

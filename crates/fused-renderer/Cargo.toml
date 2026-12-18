@@ -1,0 +1,7 @@
+[package]
+name = "fused-renderer"
+description = "Drawing commands, text rendering, clipping, and GPU backends."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true

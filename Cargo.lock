@@ -5,11 +5,78 @@ version = 4
 [[package]]
 name = "fused"
 version = "0.0.1"
+dependencies = [
+ "fused-core",
+ "fused-reactive",
+ "fused-style",
+]
+
+[[package]]
+name = "fused-cli"
+version = "0.0.1"
+dependencies = [
+ "fused-compiler",
+]
 
 [[package]]
 name = "fused-compiler"
 version = "0.0.1"
+dependencies = [
+ "fused-style",
+]
 
 [[package]]
 name = "fused-core"
 version = "0.0.1"
+dependencies = [
+ "fused-reactive",
+ "fused-renderer",
+ "fused-style",
+]
+
+[[package]]
+name = "fused-devtools"
+version = "0.0.1"
+dependencies = [
+ "fused-core",
+]
+
+[[package]]
+name = "fused-lsp"
+version = "0.0.1"
+dependencies = [
+ "fused-compiler",
+]
+
+[[package]]
+name = "fused-macros"
+version = "0.0.1"
+dependencies = [
+ "fused-compiler",
+]
+
+[[package]]
+name = "fused-reactive"
+version = "0.0.1"
+
+[[package]]
+name = "fused-renderer"
+version = "0.0.1"
+
+[[package]]
+name = "fused-router"
+version = "0.0.1"
+dependencies = [
+ "fused-reactive",
+]
+
+[[package]]
+name = "fused-style"
+version = "0.0.1"
+
+[[package]]
+name = "fused-ui"
+version = "0.0.1"
+dependencies = [
+ "fused",
+]

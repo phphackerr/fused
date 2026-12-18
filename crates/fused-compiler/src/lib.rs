@@ -1,1 +1,1 @@
-//! Parser and Rust code generator for .fused files.
+//! Parsing, analysis, diagnostics, and Rust code generation for .fused components.

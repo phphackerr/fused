@@ -1,7 +1,12 @@
 [package]
 name = "fused"
+description = "Public facade for the Fused GUI framework."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-description = "Public facade for the Fused GUI framework."
 license.workspace = true
+
+[dependencies]
+fused-core.workspace = true
+fused-reactive.workspace = true
+fused-style.workspace = true

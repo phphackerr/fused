@@ -1,7 +1,12 @@
 [package]
 name = "fused-core"
+description = "Native window lifecycle, element tree, event dispatch, and layout coordination."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-description = "Fused runtime for DOM management, event handling, and rendering."
 license.workspace = true
+
+[dependencies]
+fused-reactive.workspace = true
+fused-style.workspace = true
+fused-renderer.workspace = true

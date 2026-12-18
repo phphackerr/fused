@@ -1,0 +1,14 @@
+[package]
+name = "fused-cli"
+description = "Project creation, development, and build commands for Fused."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fused"
+path = "src/main.rs"
+
+[dependencies]
+fused-compiler.workspace = true

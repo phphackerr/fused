@@ -1,0 +1,7 @@
+[package]
+name = "fused-style"
+description = "CSS parsing, scoped selectors, cascade, and computed styles."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true

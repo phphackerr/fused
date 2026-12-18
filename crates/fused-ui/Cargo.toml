@@ -1,0 +1,10 @@
+[package]
+name = "fused-ui"
+description = "Reusable widgets built on the public Fused API."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+fused.workspace = true

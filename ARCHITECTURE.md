@@ -1,0 +1,419 @@
+# Fused Architecture
+
+Fused is a native GUI framework for Rust. Developers describe interfaces in single-file `.fused` components, write application logic in Rust, and style elements with CSS. The application opens a native window and draws its own UI without a WebView, Chromium, JavaScript, or a separate frontend server.
+
+**Project status.** The workspace defines twelve crates under `MIT OR Apache-2.0`. The package boundaries and dependency graph are in place. The framework APIs, component syntax, and developer commands below describe the intended implementation.
+
+## Design principles
+
+| Inspiration | What Fused adopts |
+| --- | --- |
+| Svelte | Single-file components and compiled templates |
+| SolidJS | Fine-grained dependencies between computations and individual nodes |
+| Tauri | A straightforward workflow for running and building desktop apps with Rust logic |
+| Flutter | A dedicated cross-platform rendering engine |
+
+- A single engine powers both `.fused` components and plain Rust interfaces. Every template feature should also be available through the Rust API.
+- Release builds compile templates into Rust ahead of time. The runtime manages the element tree, state, and bindings without parsing source markup at startup.
+- Fused supports a documented subset of HTML and CSS. Full browser compatibility is outside the scope of the project.
+- Rust extensions inside `<script>` are limited to component-specific features. Regular `.rs` modules use standard Rust.
+
+## A counter from source to screen
+
+### `src/App.fused`
+
+```svelte
+<script>
+    let count = state(0);
+
+    fn increment() {
+        count += 1;
+    }
+</script>
+
+<div class="container">
+    <h1>Hello, Fused!</h1>
+    <p>Clicks: {count}</p>
+
+    <button onclick={increment}>Increment</button>
+
+    {#if count > 10}
+        <span>More than ten clicks!</span>
+    {/if}
+</div>
+
+<style>
+    .container {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        height: 100%;
+        background: #18181b;
+        color: white;
+    }
+
+    button {
+        padding: 12px 24px;
+        background: #8b5cf6;
+        border-radius: 8px;
+        cursor: pointer;
+        transition: background 150ms;
+    }
+
+    button:hover {
+        background: #7c3aed;
+    }
+</style>
+```
+
+### `src/main.rs`
+
+```rust
+use fused::prelude::*;
+
+include!(concat!(env!("OUT_DIR"), "/fused.rs"));
+
+fn main() {
+    Fused::new()
+        .title("My App")
+        .size(800, 600)
+        .run(App);
+}
+```
+
+The compiler generates Rust code for `App`. Each instance gets its own counter. The generated code creates the nodes, registers the handler, and binds the text and condition to the counter. Going from 10 to 11 updates the text and inserts a `span`. Going from 11 to 12 leaves the condition true, so the existing `span` stays in place.
+
+## Three ways to build a UI
+
+**Single-file components** keep logic, markup, and local styles together. The root component can import other components.
+
+```text
+src/
+├── main.rs
+├── App.fused
+└── components/
+    ├── Button.fused
+    ├── Sidebar.fused
+    └── Header.fused
+```
+
+**Separate files** let developers keep logic and styles alongside the template. The compiler resolves `src` paths relative to the component file.
+
+```text
+src/components/Counter/
+├── Counter.fused
+├── Counter.rs
+└── Counter.css
+```
+
+```svelte
+<script src="./Counter.rs" />
+
+<div class="counter">
+    <button onclick={increment}>{count}</button>
+</div>
+
+<style src="./Counter.css" />
+```
+
+We still need to define how an external Rust module exposes state and handlers to the template. External styles remain scoped to the component by default.
+
+**Plain Rust** lets developers build widgets, libraries, and tests independently of the template compiler.
+
+```rust
+fn greeting() -> Element {
+    column()
+        .gap(16)
+        .child(text("Hello, Fused!"))
+        .child(button("Click me"))
+}
+```
+
+## Compiler and runtime responsibilities
+
+```text
+Build time
+  .fused + referenced .rs and .css files
+      ↓
+  fused-compiler
+      parse sections → AST → analysis → intermediate representation (IR)
+      ↓
+  generate Rust in OUT_DIR → rustc → application
+
+Runtime
+  system events → handlers → state changes
+                                  ↓
+  fused-core                     update bindings
+                                  ↓
+  element tree → styles → layout → drawing commands
+                                         ↓
+  renderer → GPU → native window
+```
+
+### Component compilation
+
+1. Discover input files and referenced resources. Record file names and source ranges for diagnostics.
+2. Separate the script, template, and styles. A custom template lexer and parser build an abstract syntax tree (AST) from elements, attributes, expressions, and control flow blocks.
+3. Parse Rust fragments with `syn` and styles with `lightningcss`. Handle Fused declarations separately from standard Rust syntax.
+4. Resolve component names, identify static data, dynamic bindings, and event handlers, and determine style scopes. Leave Rust expression type checking to `rustc`.
+5. Build an IR that describes node creation, property assignment, subscriptions, and branch management. Map each operation back to its source range.
+6. Use `quote` and `proc-macro2` to generate Rust code that calls the runtime API through the public `fused` facade.
+
+A custom template grammar gives us control over directives, attribute shorthand, and embedded Rust expressions. `html5ever` follows HTML5 parsing rules, while [rstml](https://docs.rs/rstml/) consumes Rust token streams. The parser also needs to preserve precise error locations in the original `.fused` file.
+
+### Cargo integration
+
+Initially, applications will use `fused` as a regular dependency and `fused-compiler` as a build dependency. A minimal `build.rs` looks like this.
+
+```rust
+fn main() {
+    fused_compiler::compile("src").unwrap();
+}
+```
+
+The compiler writes the entry module `fused.rs` and generated files to [OUT_DIR](https://doc.rust-lang.org/cargo/reference/build-scripts.html). It emits `cargo::rerun-if-changed` directives for input files and directories so Cargo can detect added or removed components and changes to external scripts and styles.
+
+This approach makes the generated Rust easy to inspect and lets developer tools reuse the parser. A future `component!("App.fused")` procedural macro could use the same compiler. Syntax highlighting and diagnostics inside `.fused` files will require editor integration.
+
+## Reactivity and lifetimes
+
+The compiler knows **where to write** an expression’s result. At runtime, signals track **which values** the expression read during its last evaluation. This avoids a virtual DOM and tree comparisons on each update.
+
+```svelte
+<script>
+    let count = state(0);
+    let doubled = derived(count * 2);
+
+    fn increment() {
+        count += 1;
+    }
+</script>
+
+<h1>{count}</h1>
+<p>{doubled}</p>
+<button onclick={increment}>+1</button>
+```
+
+The following Rust sketch uses cloned handles to share a single signal.
+
+```rust
+let count = Signal::new(0);
+let source = count.clone();
+let doubled = Memo::new(move || source.get() * 2);
+
+let target = count.clone();
+let increment = move || {
+    target.update(|value| *value += 1);
+};
+```
+
+```text
+count ──┬──→ h1 text
+        └──→ doubled ──→ p text
+```
+
+Each instance creates its static nodes once. A signal change triggers dependent computations and updates the affected properties. A change in text width may also affect the layout of parents and siblings. A targeted binding update can therefore require repainting several elements.
+
+Each component instance and dynamic branch owns its subscriptions and handlers. The runtime releases those resources when it removes the branch or instance. An expression can acquire a different set of dependencies each time it runs.
+
+### Limits of syntax extensions
+
+Inside `<script>`, the compiler can recognize `state` and `derived` declarations, simple assignments, and handlers that access instance state. A nested Rust `fn` cannot capture local variables, so a handler that references `count` needs to become a closure or method.
+
+Mutations through `&mut`, method calls, macros, and asynchronous code need an explicit API. For example, `users.update(|items| items.push(user))` tells the runtime when the collection changes. Unsupported assignments should produce clear diagnostics. We need to define the exact transformations before stabilizing the language.
+
+## Components and templates
+
+Component properties (props) and events are typed. This `Button.fused` example shows the proposed syntax for required props and default values.
+
+```svelte
+<script>
+    pub let label: String;
+    pub let disabled: bool = false;
+    pub let onclick: Callback<()>;
+</script>
+
+<button {disabled} {onclick}>{label}</button>
+
+<style>
+    button {
+        background: #6366f1;
+        color: white;
+        border-radius: 8px;
+        padding: 10px 20px;
+    }
+
+    button:disabled {
+        opacity: 0.5;
+    }
+</style>
+```
+
+This example in `App.fused` assumes the compiler exports the button through the `components` module.
+
+```svelte
+<script>
+    use crate::components::Button;
+
+    fn save() {
+        println!("Saved!");
+    }
+</script>
+
+<Button label="Save" onclick={save} />
+```
+
+Planned features include child content, named slots, two-way bindings, and lifecycle hooks. The examples below show the proposed syntax for conditionals, lists, and asynchronous states.
+
+```svelte
+{#if authenticated}
+    <Profile user={user} />
+{:else}
+    <Login />
+{/if}
+
+{#each users as user}
+    <UserCard {user} />
+{/each}
+
+{#await load_data()}
+    <Spinner />
+{:then data}
+    <Content {data} />
+{:catch error}
+    <Error {error} />
+{/await}
+```
+
+Lists need keys that preserve item state when the order changes. Asynchronous blocks need rules for handling component removal and stale results.
+
+## Element tree, styles, and rendering
+
+The runtime maintains a tree of live elements. Stable identifiers let bindings and handlers refer to individual nodes. A simplified node might look like this.
+
+```rust
+struct Node {
+    id: NodeId,
+    scope: ScopeId,
+    kind: ElementKind,
+    style: ComputedStyle,
+    children: Vec<NodeId>,
+}
+```
+
+**Styles.** [Lightning CSS](https://docs.rs/lightningcss/) parses CSS. The Fused style engine matches selectors, resolves the cascade and specificity, and handles inheritance and variables. A component’s local rules apply only within its `ScopeId`, so the compiler can omit synthetic HTML attributes.
+
+**Events.** The windowing layer forwards input to the runtime. The runtime uses layout bounds and clipping regions to identify the element under the pointer, updates `:hover`, `:active`, and `:focus` states, and calls event handlers. Keyboard navigation depends on focus management and tab order.
+
+**Layout.** [Taffy](https://docs.rs/taffy/) receives layout properties and content measurements. The text layer measures lines based on available width and wrapping rules. Flexbox comes first, followed by Grid.
+
+**Rendering.** The engine converts layout and computed styles into drawing commands for shapes, text, and images, respecting clipping and stacking order. A dedicated renderer interface keeps GPU backend types out of the public component API.
+
+**Updates.** A color change usually requires only a repaint. Changing padding affects layout. Animations and transitions should run the affected stages on each frame while the value changes.
+
+## Candidate libraries
+
+| Responsibility | Candidates |
+| --- | --- |
+| Windows and system events | `winit` |
+| GPU access and vector graphics | `wgpu`, `vello` |
+| Flexbox and Grid | `taffy` |
+| Text measurement and layout | `parley` |
+| CSS parsing | `lightningcss` |
+| Rust parsing and code generation | `syn`, `quote`, `proc-macro2` |
+| Node storage | `slotmap` |
+| Platform accessibility integration | `accesskit` |
+| File watching | `notify` |
+| Diagnostics | `miette` |
+
+The first rendering integration test should verify how `winit`, `wgpu`, `vello`, `taffy`, and `parley` work together in a single window with text and a button.
+
+## Workspace architecture
+
+All twelve crates live under `crates/`. The root [Cargo.toml](Cargo.toml) owns shared metadata and internal dependency versions. Each package declares its direct dependencies explicitly. The table lists Cargo dependencies from consumer to provider.
+
+| Crate | Responsibility | Direct workspace dependencies |
+| --- | --- | --- |
+| [`fused`](crates/fused/) | Public facade for the Fused GUI framework. | `fused-core`, `fused-reactive`, `fused-style` |
+| [`fused-core`](crates/fused-core/) | Native window lifecycle, element tree, event dispatch, and layout coordination. | `fused-reactive`, `fused-style`, `fused-renderer` |
+| [`fused-compiler`](crates/fused-compiler/) | Parsing, analysis, diagnostics, and Rust code generation for .fused components. | `fused-style` |
+| [`fused-reactive`](crates/fused-reactive/) | Signals, derived values, subscriptions, and reactive lifetimes. | None |
+| [`fused-style`](crates/fused-style/) | CSS parsing, scoped selectors, cascade, and computed styles. | None |
+| [`fused-renderer`](crates/fused-renderer/) | Drawing commands, text rendering, clipping, and GPU backends. | None |
+| [`fused-macros`](crates/fused-macros/) | Procedural macros for compiling Fused components. | `fused-compiler` |
+| [`fused-router`](crates/fused-router/) | Navigation, route matching, and reactive route state. | `fused-reactive` |
+| [`fused-ui`](crates/fused-ui/) | Reusable widgets built on the public Fused API. | `fused` |
+| [`fused-cli`](crates/fused-cli/) | Project creation, development, and build commands for Fused. | `fused-compiler` |
+| [`fused-lsp`](crates/fused-lsp/) | Language server for .fused components. | `fused-compiler` |
+| [`fused-devtools`](crates/fused-devtools/) | Runtime inspection and debugging tools for Fused applications. | `fused-core` |
+
+### Dependency boundaries
+
+- **Runtime.** Applications depend on `fused`. The facade exposes the supported application API. The core coordinates the tree, input, and layout and translates computed styles into renderer commands. The renderer has no knowledge of the component tree. Keep GPU types behind the renderer boundary.
+- **Build tools.** The compiler generates references to the facade without linking the runtime. The procedural macro, CLI, and language server reuse the compiler. They stay outside the default application dependency graph.
+- **Shared styles.** The compiler and core share style types. When CSS parsing is implemented, gate parser dependencies behind a feature enabled by the compiler so release applications can use computed styles independently.
+- **Extensions.** Widgets consume the same facade as applications. Routing depends only on reactive state. DevTools can inspect core data through an explicit inspection API. Core must remain independent of these extensions.
+- **Delivery.** The CLI package targets the `fused` executable, and the language server targets `fused-lsp`. Both currently report that they are unavailable and exit with failure. Version `0.0.1` packages are early placeholders without usable framework APIs. Before releasing dependent crates, review their public APIs, package contents, and dependency versions, then publish dependencies first.
+
+### Engineering standards
+
+Develop each feature in its owning crate from the start. Keep implementation details private and expose only the contracts required by consumers. Cover behavior with unit tests in the owning crate and integration tests at crate boundaries. Use the counter and task list as end-to-end checks of the production code paths.
+
+Run the following checks from the workspace root.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+```
+
+## Developer tools
+
+### Diagnostics
+
+Errors should point to the original component. Passing a string to a boolean prop should produce a diagnostic like this.
+
+```text
+error[F0021]: incompatible property type
+  --> src/App.fused:12:18
+   |
+12 | <Button disabled="hello" />
+   |                  ^^^^^^^ expected bool, found string
+   |
+   = help: use disabled={true}
+```
+
+The parser and analyzer can report errors directly using stored source ranges. Diagnostics from `rustc` require mapping generated Rust back to the original expressions. We should test that mapping with the first component.
+
+### CLI and hot reload
+
+```sh
+cargo install fused-cli
+fused new my-app
+cd my-app
+fused dev
+fused build --release
+```
+
+| Change | Expected behavior in development |
+| --- | --- |
+| CSS | Update rules and recompute affected styles |
+| Static text | Update the text node and recalculate layout if needed |
+| Template structure | Rebuild the affected component if its bindings remain compatible |
+| Rust logic or new expressions | Trigger incremental recompilation |
+
+A shared IR lets release builds generate Rust and development builds apply compatible changes dynamically. New Rust code still requires compilation. The same representation could eventually support a UI inspector and a visual editor.
+
+## Development roadmap
+
+| Milestone | Scope | Acceptance criteria |
+| --- | --- | --- |
+| 1. Native window | GPU rendering, rectangles, rounded corners, text, Flexbox, and pointer input | A visible button responds to the pointer and stays aligned as the window resizes |
+| 2. Runtime | Element tree, events, signals, derived values, and targeted updates | A plain Rust counter updates its text without recreating static nodes |
+| 3. Compiler | `.fused` parsing, AST, Rust expressions, basic CSS, IR, and code generation | Cargo builds the same counter from a `.fused` file |
+| 4. Components | Props, events, slots, conditionals, loops, two-way bindings, and lifecycle hooks | A task list preserves item state when reordered and releases subscriptions when items are removed |
+| 5. Developer tools | CLI, hot reload, VS Code, LSP, formatter, and DevTools | A developer can create a project, edit styles while the app runs, and see errors in the source file |
+
+The first end-to-end goal is identical behavior for the plain Rust and `.fused` counters. Comparing them will test the boundary between the compiler and runtime before we expand the language.

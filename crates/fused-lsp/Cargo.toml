@@ -1,0 +1,14 @@
+[package]
+name = "fused-lsp"
+description = "Language server for .fused components."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fused-lsp"
+path = "src/main.rs"
+
+[dependencies]
+fused-compiler.workspace = true

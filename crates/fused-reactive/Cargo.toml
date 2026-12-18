@@ -1,0 +1,7 @@
+[package]
+name = "fused-reactive"
+description = "Signals, derived values, subscriptions, and reactive lifetimes."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
