@@ -2,7 +2,7 @@
 
 Fused is a native GUI framework for Rust. Developers describe interfaces in single-file `.fused` components, write application logic in Rust, and style elements with CSS. The application opens a native window and draws its own UI without a WebView, Chromium, JavaScript, or a separate frontend server.
 
-**Project status.** The workspace defines twelve crates under `MIT OR Apache-2.0`. Native rendering and a retained Rust UI with reactive text bindings are available in the workspace. Component syntax and developer commands below are design targets. Published 0.0.1 packages are placeholders.
+**Project status.** The workspace defines twelve framework crates and a compiled counter example under `MIT OR Apache-2.0`. Native rendering and a retained Rust UI with reactive text bindings are available in the workspace. The compiler supports the subset documented below. The remaining syntax and developer commands are design targets. Published 0.0.1 packages are placeholders.
 
 ## Running the native example
 
@@ -17,6 +17,19 @@ The counter builds a nested tree of fixed-size elements once. Each element owns 
 Updates run synchronously on the UI thread. The runtime invalidates dependent memos before delivering subscriptions. A changed string evicts only its own shaped text and requests a redraw. Unchanged labels reuse their cached glyph layout. The renderer still records and presents a full scene per frame. Automatic content sizing, dynamic list reconciliation, and partial GPU repainting are outside the current implementation.
 
 Run `cargo test --workspace --all-features --all-targets --locked` to include the counter interaction test.
+
+## Compiling a single-file component
+
+Run `cargo run -p fused-counter` to build [App.fused](examples/counter/src/App.fused). The [build script](examples/counter/build.rs) passes one component path to `fused_compiler::compile`. Cargo tracks that file. The compiler emits `fused.rs` and `fused.map` under `OUT_DIR`. The generated `app()` function builds a fresh `Ui` with independent state on every call.
+
+The current implementation accepts the following subset.
+
+- An optional inline script, one root element, and an optional trailing style block. A `div` contains a centered column of elements. Text elements (`h1`, `p`, `span`) accept plain text and Rust expressions in braces. Buttons have static labels and an `onclick={handler}` attribute.
+- Declare state with `let count = state(0_u64);` and computed values with `let doubled = derived(count * 2);`. Reference earlier bindings by name in derived values. A synchronous, zero-argument handler can assign to state with `=`, `+=`, and `-=`. Use simple expressions without local shadowing or macros that capture reactive names.
+- Tag and class selectors apply within the current component. The compiler evaluates CSS with Lightning CSS and emits numeric arguments for the Rust constructors. Supported styles include an opaque root background, centered column gaps, inherited color and font size, fixed text and button dimensions, button radius, and button backgrounds for normal, hover, and active states. Use pixel lengths. The runtime has no CSS parser dependency.
+- `fused.map` starts with the input path. Each subsequent row contains the generated line, input line, and input column, all one-based. This is a statement-level mapping. A single generated statement can contain several expressions. The compiler reports its own errors at source locations. Translating rustc JSON diagnostics through the map remains work for the CLI and LSP.
+
+The following design sections also describe features beyond this subset. For external scripts, evaluate a generated bindings contract that lets rust-analyzer handle ordinary Rust modules directly. For devices without the required GPU support, evaluate a software renderer behind the drawing API. Neither extension is implemented yet.
 
 ## Design principles
 
@@ -183,7 +196,7 @@ Initially, applications will use `fused` as a regular dependency and `fused-comp
 
 ```rust
 fn main() {
-    fused_compiler::compile("src").unwrap();
+    fused_compiler::compile("src/App.fused").unwrap();
 }
 ```
 

@@ -8,3 +8,8 @@ license.workspace = true
 
 [dependencies]
 fused-style.workspace = true
+lightningcss.workspace = true
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+rustc_lexer = "0.1"

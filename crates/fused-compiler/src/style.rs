@@ -1,0 +1,153 @@
+use crate::{Error, Result, parser::Node};
+use lightningcss::{
+    rules::CssRule,
+    stylesheet::{PrinterOptions, StyleSheet},
+    traits::{Parse, ToCss},
+    values::color::CssColor,
+};
+
+#[derive(Default, Clone, Copy)]
+pub struct Style {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub font: Option<f32>,
+    pub gap: Option<f32>,
+    pub radius: Option<f32>,
+    pub color: Option<u32>,
+    pub background: Option<u32>,
+    pub hover: Option<u32>,
+    pub active: Option<u32>,
+}
+
+pub struct Rules(Vec<Rule>);
+
+struct Rule {
+    selector: String,
+    properties: Style,
+}
+
+fn color(s: &str) -> Option<u32> {
+    let CssColor::RGBA(c) = CssColor::parse_string(s).ok()?.to_rgb().ok()? else {
+        return None;
+    };
+    (c.alpha == 255).then_some(u32::from_be_bytes([0, c.red, c.green, c.blue]))
+}
+
+fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
+    let px = || {
+        if v == "0" {
+            Some(0.)
+        } else {
+            v.strip_suffix("px")?
+                .parse::<f32>()
+                .ok()
+                .filter(|x| x.is_finite() && *x >= 0.)
+        }
+    };
+    match (name, state) {
+        ("background" | "background-color", "hover") => style.hover = Some(color(v)?),
+        ("background" | "background-color", "active") => style.active = Some(color(v)?),
+        ("background" | "background-color", "") => style.background = Some(color(v)?),
+        ("color", "") => style.color = Some(color(v)?),
+        ("font-size", "") => style.font = Some(px()?),
+        ("width", "") => style.width = Some(px()?),
+        ("height", "") => style.height = Some(px()?),
+        ("gap", "") => style.gap = Some(px()?),
+        ("border-radius", "") => style.radius = Some(px()?),
+        ("display", "") if v == "flex" => {}
+        ("flex-direction", "") if v == "column" => {}
+        ("align-items" | "justify-content", "") if v == "center" => {}
+        _ => return None,
+    }
+    Some(())
+}
+
+impl Rules {
+    pub fn parse(css: &str, base: usize) -> Result<Self> {
+        let sheet = StyleSheet::parse(css, Default::default())
+            .map_err(|e| Error::at(base, e.to_string()))?;
+        let mut rules = Vec::new();
+        for rule in sheet.rules.0 {
+            let CssRule::Style(rule) = rule else {
+                return Err(Error::at(base, "only style rules are supported"));
+            };
+            let at = base
+                + css
+                    .split_inclusive('\n')
+                    .take(rule.loc.line as usize)
+                    .map(str::len)
+                    .sum::<usize>();
+            let err = |e: lightningcss::error::PrinterError| Error::at(at, e.to_string());
+            let selector = rule
+                .selectors
+                .to_css_string(PrinterOptions::default())
+                .map_err(err)?;
+            let (key, state) = selector.split_once(':').unwrap_or((&selector, ""));
+            if !key
+                .strip_prefix('.')
+                .unwrap_or(key)
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                || (!state.is_empty() && !matches!(state, "hover" | "active"))
+                || !rule.rules.0.is_empty()
+                || !rule.declarations.important_declarations.is_empty()
+            {
+                return Err(Error::at(
+                    at,
+                    "expected a simple tag or class rule without nesting or !important",
+                ));
+            }
+            let mut properties = Style::default();
+            for p in rule.declarations.declarations {
+                let name = p.property_id().name().to_owned();
+                let value = p
+                    .value_to_css_string(PrinterOptions::default())
+                    .map_err(err)?;
+                apply(&mut properties, &name, &value, state)
+                    .ok_or_else(|| Error::at(at, format!("unsupported CSS: {name}: {value}")))?;
+            }
+            rules.push(Rule {
+                selector,
+                properties,
+            });
+        }
+        rules.sort_by_key(|rule| rule.selector.starts_with('.'));
+        Ok(Self(rules))
+    }
+
+    pub fn resolve(&self, node: &Node, parent: Style) -> Style {
+        let mut style = Style {
+            color: parent.color,
+            font: parent.font,
+            ..Default::default()
+        };
+        for Rule {
+            selector,
+            properties,
+        } in &self.0
+        {
+            let key = selector
+                .split_once(':')
+                .map_or(selector.as_str(), |(key, _)| key);
+            if key == node.tag
+                || key.strip_prefix('.').is_some_and(|class| {
+                    node.class
+                        .is_some_and(|s| s.split_whitespace().any(|x| x == class))
+                })
+            {
+                style = Style {
+                    width: properties.width.or(style.width),
+                    height: properties.height.or(style.height),
+                    font: properties.font.or(style.font),
+                    gap: properties.gap.or(style.gap),
+                    radius: properties.radius.or(style.radius),
+                    color: properties.color.or(style.color),
+                    background: properties.background.or(style.background),
+                    active: properties.active.or(style.active),
+                    hover: properties.hover.or(style.hover),
+                };
+            }
+        }
+        style
+    }
+}
