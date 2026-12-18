@@ -4,7 +4,10 @@ Work that was postponed or left out on purpose. Remove an item when it lands. La
 
 ## Elements
 
-- [ ] `<textarea>`: several lines, vertical caret movement, scrolling
+- [ ] Keep scrolling a text area while the mouse is held still outside it during a selection
+- [ ] `resize` and a height that grows with the text for `<textarea>`
+- [ ] Shape only the edited paragraph. A text area lays out all of its text on every edit, which will be slow for very long documents.
+- [ ] Font family, weight, line height, and alignment in text inputs
 - [ ] SVG images: `<img src="icon.svg" />`
 - [ ] Images with a path known at run time: `<img src={path} />`, for avatars and galleries
 - [ ] Password input

@@ -620,6 +620,7 @@ impl Element {
                 field.draw(
                     canvas,
                     self.bounds,
+                    self.scroll.offset.1,
                     focused.then_some(self.outline),
                     state.caret,
                     look,

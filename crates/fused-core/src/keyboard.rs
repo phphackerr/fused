@@ -13,6 +13,8 @@ pub enum Key {
     Down,
     Home,
     End,
+    PageUp,
+    PageDown,
     /// The lowercase character on the key. For command shortcuts this is the
     /// Latin letter even when another keyboard layout is active.
     Character(String),
@@ -76,6 +78,8 @@ pub(crate) fn translate(event: &winit::event::KeyEvent, modifiers: Modifiers) ->
             NamedKey::ArrowDown => Key::Down,
             NamedKey::Home => Key::Home,
             NamedKey::End => Key::End,
+            NamedKey::PageUp => Key::PageUp,
+            NamedKey::PageDown => Key::PageDown,
             _ => return None,
         },
         // A dead key or an unidentified key can still produce text.

@@ -307,3 +307,184 @@ fn focus_scrolls_the_control_into_view() {
     press(&mut ui, Key::Tab, NONE);
     assert!(visible(&ui, 0));
 }
+
+/// A focused text area with its caret at the end of the text.
+fn area(text: &str) -> (Ui, Signal<String>) {
+    let value = Signal::new(text.to_owned());
+    let field = Element::textarea(value.clone(), 16., 0, InputStyle::default());
+    let mut ui = mount([field]);
+    let id = ui.root().children()[0].id();
+    ui.set_focus(Some(id));
+    (ui, value)
+}
+fn keys(ui: &mut Ui, keys: &[(Key, Modifiers)]) {
+    for (key, modifiers) in keys {
+        press(ui, key.clone(), *modifiers);
+    }
+}
+
+#[test]
+fn enter_breaks_lines_and_arrows_move_between_them() {
+    let (mut ui, value) = area("");
+    type_text(&mut ui, "abc");
+    assert!(press(&mut ui, Key::Enter, NONE));
+    press(&mut ui, Key::Enter, NONE);
+    type_text(&mut ui, "def");
+    assert_eq!(value.get(), "abc\n\ndef");
+    // Through the empty line, keeping the column.
+    keys(&mut ui, &[(Key::Up, NONE), (Key::Up, NONE)]);
+    type_text(&mut ui, "1");
+    assert_eq!(value.get(), "abc1\n\ndef");
+    press(&mut ui, Key::Home, NONE);
+    type_text(&mut ui, "2");
+    press(&mut ui, Key::End, NONE);
+    type_text(&mut ui, "3");
+    assert_eq!(value.get(), "2abc13\n\ndef");
+    press(&mut ui, Key::End, CTRL);
+    type_text(&mut ui, "4");
+    press(&mut ui, Key::Home, CTRL);
+    type_text(&mut ui, "5");
+    assert_eq!(value.get(), "52abc13\n\ndef4");
+    // Select the first line with its break and replace it.
+    keys(&mut ui, &[(Key::Home, NONE), (Key::Down, SHIFT)]);
+    press(&mut ui, Key::Backspace, NONE);
+    assert_eq!(value.get(), "\ndef4");
+    press(&mut ui, letter("z"), CTRL);
+    assert_eq!(value.get(), "52abc13\n\ndef4");
+    assert!(!press(&mut ui, Key::Enter, CTRL));
+}
+
+#[test]
+fn pasted_lines_are_kept_with_one_kind_of_break() {
+    let clipboard = Memory(Rc::new(RefCell::new(Some("a\r\nb\rc\u{7}\td".into()))));
+    let value = Signal::new("x\r\ny".to_owned());
+    let field = Element::textarea(value.clone(), 16., 0, InputStyle::default());
+    let mut ui = Ui::new(Element::column([field], 0.), 0).with_clipboard(clipboard);
+    ui.layout((400., 300.)).unwrap();
+    let id = ui.root().children()[0].id();
+    ui.set_focus(Some(id));
+    assert_eq!(value.get(), "x\r\ny", "showing a value does not change it");
+    press(&mut ui, letter("v"), CTRL);
+    assert_eq!(value.get(), "x\nya\nb\nc\td");
+}
+
+#[test]
+fn a_text_area_shows_three_lines_and_scrolls_to_the_caret() {
+    let (mut ui, value) = area("");
+    let field = |ui: &Ui| {
+        (
+            ui.root().children()[0].bounds(),
+            ui.root().children()[0].scroll_offset().1,
+        )
+    };
+    let (r, _) = field(&ui);
+    let line = ui.ime_area().unwrap().height;
+    assert!((r.height - 3. * line - 16.).abs() <= 3., "{r:?} {line}");
+    let inside = |ui: &Ui| {
+        let caret = ui.ime_area().unwrap();
+        caret.y >= r.y && caret.y + caret.height <= r.y + r.height
+    };
+    for _ in 0..9 {
+        type_text(&mut ui, "a");
+        press(&mut ui, Key::Enter, NONE);
+        assert!(inside(&ui));
+    }
+    assert_eq!(field(&ui).0.height, r.height, "the box does not grow");
+    let end = field(&ui).1;
+    assert_eq!(end, ui.root().children()[0].scroll_limit().1);
+    // The wheel scrolls the text and leaves the caret where it was.
+    ui.pointer(Move(r.x + 20., r.y + 20.));
+    assert!(ui.scroll_by(0., -1000.));
+    assert_eq!(field(&ui).1, 0.);
+    assert!(!inside(&ui));
+    assert!(
+        !ui.scroll_by(0., -10.),
+        "an enclosing viewport takes the rest"
+    );
+    // A click after scrolling lands on the line under the pointer.
+    ui.scroll_by(0., 2. * line);
+    ui.pointer(Move(r.x + 100., r.y + 8. + line / 2.));
+    ui.pointer(Press);
+    ui.pointer(Release);
+    type_text(&mut ui, "!");
+    assert_eq!(value.get().lines().position(|l| l == "a!"), Some(2));
+    press(&mut ui, Key::PageDown, NONE);
+    assert!(inside(&ui));
+    type_text(&mut ui, "?");
+    let at = value.get().lines().position(|l| l.contains('?')).unwrap();
+    assert!((3..=5).contains(&at), "{at}");
+    press(&mut ui, Key::PageUp, NONE);
+    type_text(&mut ui, "#");
+    assert_eq!(value.get().lines().position(|l| l.contains('#')), Some(2));
+    // Removing the text scrolls back.
+    value.set(String::new());
+    ui.prepare().unwrap();
+    assert_eq!(field(&ui).1, 0.);
+}
+
+#[test]
+fn long_lines_wrap_to_the_width_of_a_text_area() {
+    let (mut ui, value) = area(&"word ".repeat(30));
+    let limit = |ui: &Ui| ui.root().children()[0].scroll_limit().1;
+    let narrow = limit(&ui);
+    assert!(narrow > 0.);
+    // Up moves by visible lines, so it stays in the only paragraph.
+    press(&mut ui, Key::Up, NONE);
+    type_text(&mut ui, "#");
+    let at = value.get().find('#').unwrap();
+    assert!(at > 0 && at < 150, "{at}");
+    let field = Element::textarea(value.clone(), 16., 0, InputStyle::default())
+        .dimensions(Length::Percent(100.), Length::Auto);
+    let page = Element::column([field], 0.).dimensions(Length::Percent(100.), Length::Auto);
+    let mut ui = Ui::new(page, 0);
+    ui.layout((400., 300.)).unwrap();
+    assert!(limit(&ui) < narrow);
+    ui.layout((200., 300.)).unwrap();
+    assert!(limit(&ui) >= narrow);
+}
+
+#[test]
+fn mouse_selects_across_lines_and_whole_lines() {
+    let (mut ui, value) = area("one\ntwo\nsix");
+    let r = ui.root().children()[0].bounds();
+    let line = ui.ime_area().unwrap().height;
+    let at = |n: f32| r.y + 8. + line * (n + 0.5);
+    ui.pointer(Move(r.x + 9., at(0.)));
+    ui.pointer(Press);
+    ui.pointer(Move(r.x + 9., at(2.)));
+    ui.pointer(Release);
+    type_text(&mut ui, "-");
+    assert_eq!(value.get(), "-six");
+    press(&mut ui, letter("z"), CTRL);
+    ui.pointer(Move(r.x + 12., at(1.)));
+    for _ in 0..3 {
+        ui.pointer(Press);
+        ui.pointer(Release);
+    }
+    type_text(&mut ui, "2");
+    let text = value.get();
+    assert!(
+        text.starts_with("one\n2") && text.ends_with("six"),
+        "{text:?}"
+    );
+    assert!(!text.contains("two"));
+}
+
+#[test]
+fn typing_in_a_tall_text_area_scrolls_the_page_to_the_caret() {
+    let value = Signal::new("a\n".repeat(30));
+    let field = Element::textarea(value.clone(), 16., 0, InputStyle::default())
+        .dimensions(Length::Px(150.), Length::Px(900.));
+    let page = Element::column([field], 0.)
+        .overflow(Overflow::Hidden, Overflow::Auto)
+        .dimensions(Length::Px(200.), Length::Px(100.));
+    let mut ui = Ui::new(page, 0);
+    ui.layout((200., 100.)).unwrap();
+    let id = ui.root().children()[0].id();
+    ui.set_focus(Some(id));
+    assert_eq!(ui.root().scroll_offset().1, 0.);
+    type_text(&mut ui, "b");
+    let (page, caret) = (ui.root().bounds(), ui.ime_area().unwrap());
+    assert!(ui.root().scroll_offset().1 > 0.);
+    assert!(caret.y >= page.y && caret.y + caret.height <= page.y + page.height + 0.1);
+}

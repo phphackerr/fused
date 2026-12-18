@@ -67,6 +67,10 @@ impl Node<'_> {
     pub fn is_container(&self) -> bool {
         matches!(self.tag, "div" | "label")
     }
+    /// Editable text, with one line or several.
+    pub fn is_text_input(&self) -> bool {
+        self.tag == "textarea" || self.tag == "input" && !self.checkbox
+    }
     pub fn has_slot(&self) -> bool {
         self.tag == "slot" || self.children.iter().any(Self::has_slot)
     }
@@ -98,7 +102,10 @@ impl Node<'_> {
         } else if self.checked.is_some() || self.change.is_some() {
             "checked and onchange require <input type=\"checkbox\" />"
         } else if self.value.is_none() {
-            "<input> requires bind:value={signal}"
+            return Err(Error::at(
+                self.offset,
+                format!("<{}> requires bind:value={{signal}}", self.tag),
+            ));
         } else {
             return Ok(());
         };
@@ -236,7 +243,16 @@ impl<'a> Cursor<'a> {
         if !custom
             && !matches!(
                 tag,
-                "div" | "label" | "h1" | "p" | "span" | "button" | "input" | "img" | "slot"
+                "div"
+                    | "label"
+                    | "h1"
+                    | "p"
+                    | "span"
+                    | "button"
+                    | "input"
+                    | "textarea"
+                    | "img"
+                    | "slot"
             )
         {
             return Err(Error::at(offset, format!("unsupported element <{tag}>")));
@@ -244,16 +260,16 @@ impl<'a> Cursor<'a> {
         let mut node = Node::new(tag, offset);
         loop {
             self.skip();
-            if (custom || matches!(tag, "slot" | "input" | "img")) && self.take("/>") {
+            if (custom || matches!(tag, "slot" | "input" | "textarea" | "img")) && self.take("/>") {
                 if tag == "img" && node.src.is_none() {
                     return Err(Error::at(offset, "<img> requires src=\"file.png\""));
                 }
-                if tag == "input" {
+                if matches!(tag, "input" | "textarea") {
                     node.check_input()?;
                 }
                 return Ok(node);
             }
-            if matches!(tag, "input" | "img") && self.rest().starts_with('>') {
+            if matches!(tag, "input" | "textarea" | "img") && self.rest().starts_with('>') {
                 return Err(Error::at(self.pos, format!("close <{tag}> with `/>`")));
             }
             if tag == "slot" {
@@ -263,12 +279,12 @@ impl<'a> Cursor<'a> {
                 break;
             }
             let at = self.pos;
-            let bind = (custom || tag == "input") && self.take("bind:");
+            let bind = (custom || matches!(tag, "input" | "textarea")) && self.take("bind:");
             let name = self.name()?;
             self.skip();
             // `disabled` alone means `disabled={true}`, as in HTML.
             if !custom && !bind && name == "disabled" && !self.rest().starts_with('=') {
-                if !matches!(tag, "button" | "input") || node.disabled.is_some() {
+                if !matches!(tag, "button" | "input" | "textarea") || node.disabled.is_some() {
                     return Err(Error::at(at, "disabled requires a button or an input"));
                 }
                 node.disabled = Some("true");
@@ -303,7 +319,9 @@ impl<'a> Cursor<'a> {
                 continue;
             }
             match name {
-                "placeholder" if tag == "input" && node.placeholder.is_none() => {
+                "placeholder"
+                    if matches!(tag, "input" | "textarea") && node.placeholder.is_none() =>
+                {
                     self.expect("\"")?;
                     node.placeholder = Some(self.until("\"")?)
                 }
@@ -329,7 +347,10 @@ impl<'a> Cursor<'a> {
                     self.expect("{")?;
                     node.change = Some(self.rust(false)?.trim())
                 }
-                "disabled" if matches!(tag, "button" | "input") && node.disabled.is_none() => {
+                "disabled"
+                    if matches!(tag, "button" | "input" | "textarea")
+                        && node.disabled.is_none() =>
+                {
                     self.expect("{")?;
                     node.disabled = Some(self.rust(false)?.trim())
                 }

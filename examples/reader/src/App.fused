@@ -1,5 +1,6 @@
 <script>
     let expanded = state(false);
+    let note = state(String::new());
     fn toggle() {
         expanded = !expanded;
     }
@@ -24,6 +25,10 @@
         <p>The lighthouse door is painted the same red as the boat. A brass bell hangs beside it. Someone has tucked a folded newspaper between the railings.</p>
         <span class="time">14:05   ·   High tide</span>
         <p>When we return, the footprints have vanished. The boat is tied to the top step, rocking gently in the warm afternoon light.</p>
+        <label class="note">
+            Your own note
+            <textarea bind:value={note} placeholder="What did you see on the coast?" />
+        </label>
         <span class="end">END OF ENTRY</span>
     </div>
 </div>
@@ -41,5 +46,8 @@
     button:hover { background: #2d7060; }
     button:active { background: #174038; }
     .aside { font-size: 16px; color: #21574b; }
+    .note { width: 100%; flex-direction: column; align-items: flex-start; font-size: 15px; color: #a34629; }
+    textarea { width: 100%; height: 110px; padding: 12px; font-size: 16px; color: #192e2a; background: #f7f3e9; border: 1px solid #d8d0bd; border-radius: 10px; }
+    textarea:focus { outline-color: #21574b; }
     .end { font-size: 12px; color: #776e5e; }
 </style>

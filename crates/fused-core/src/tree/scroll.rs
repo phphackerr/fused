@@ -60,13 +60,12 @@ impl Element {
         if self.hidden() || self.scroll.clips() && !self.bounds.contains(point) {
             return;
         }
-        let Content::Flex { children, .. } = &mut self.content else {
-            return;
-        };
-        for child in children.iter_mut().rev() {
-            child.scroll_at(point, delta);
-            if *delta == (0., 0.) {
-                return;
+        if let Content::Flex { children, .. } = &mut self.content {
+            for child in children.iter_mut().rev() {
+                child.scroll_at(point, delta);
+                if *delta == (0., 0.) {
+                    return;
+                }
             }
         }
         if !self.bounds.contains(point) {
@@ -76,9 +75,6 @@ impl Element {
     }
 
     fn consume(&mut self, delta: &mut (f32, f32)) {
-        let Content::Flex { children, .. } = &mut self.content else {
-            return;
-        };
         let s = &mut self.scroll;
         let old = s.offset;
         s.offset.0 = (old.0 + delta.0).clamp(0., s.limit.0);
@@ -87,25 +83,39 @@ impl Element {
         if dx != 0. || dy != 0. {
             delta.0 += dx;
             delta.1 += dy;
-            for child in children {
-                child.translate(dx, dy)
+            // A text area has no children and scrolls while drawing.
+            if let Content::Flex { children, .. } = &mut self.content {
+                for child in children {
+                    child.translate(dx, dy)
+                }
             }
         }
     }
 
     /// Scroll every enclosing viewport just enough to show an element.
-    /// Returns its final bounds, or `None` if it is not in this subtree.
-    pub(super) fn reveal(&mut self, id: super::NodeId) -> Option<Rect> {
+    /// With `caret`, show only the caret of a text area, which can be larger
+    /// than the viewport. Returns the final bounds of the shown area, or
+    /// `None` if the element is not in this subtree.
+    pub(super) fn reveal(&mut self, id: super::NodeId, caret: bool) -> Option<Rect> {
         if self.hidden() {
             return None;
         }
         if self.id == id {
+            if let Content::Input(field) = &self.content
+                && caret
+                && field.multiline()
+                && let Some(area) = field.caret_rect(self.bounds, self.scroll.offset.1)
+            {
+                return Some(area);
+            }
             return Some(self.bounds);
         }
         let Content::Flex { children, .. } = &mut self.content else {
             return None;
         };
-        let mut target = children.iter_mut().find_map(|child| child.reveal(id))?;
+        let mut target = children
+            .iter_mut()
+            .find_map(|child| child.reveal(id, caret))?;
         if self.scroll.clips() {
             // Align the near edge when the target is larger than the viewport.
             let shift = |start: f32, size: f32, view: f32, span: f32| {

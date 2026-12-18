@@ -107,8 +107,9 @@ impl Generator<'_> {
             }
             None => None,
         };
+        let kind = format_ident!("{}", node.tag);
         Ok(quote!(
-            ::fused::prelude::Element::input(
+            ::fused::prelude::Element::#kind(
                 #value.clone(), #size, #color,
                 ::fused::prelude::InputStyle {
                     background: #background, focus: #focus,

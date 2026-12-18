@@ -463,8 +463,28 @@ fn expanded_css_rejects_unsupported_values() {
 }
 
 #[test]
+fn text_areas_share_the_input_syntax() {
+    let code = compile_source(
+        "<script>let v=state(String::new());</script><textarea bind:value={v} placeholder=\"Notes\" disabled={v.is_empty()} /><style>textarea { width: 100%; height: 90px; border: 1px solid #112233; border-radius: 6px; } textarea:focus { outline-color: #445566; }</style>",
+    )
+    .unwrap();
+    syn::parse_file(&code.rust).unwrap();
+    assert!(code.warnings.is_empty());
+    assert!(code.rust.replace(' ', "").contains("Element::textarea("));
+}
+
+#[test]
 fn invalid_inputs_are_diagnostics() {
     for (source, message) in [
+        ("<textarea />", "<textarea> requires bind:value"),
+        (
+            "<script>let a=state(String::new());</script><textarea bind:value={a}></textarea>",
+            "close <textarea> with `/>`",
+        ),
+        (
+            "<script>let a=state(String::new()); fn f() {}</script><textarea bind:value={a} onsubmit={f} />",
+            "onsubmit",
+        ),
         ("<input placeholder=\"x\" />", "requires bind:value"),
         (
             "<script>let a=state(1); let b=derived(a*2);</script><input bind:value={b} />",

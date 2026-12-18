@@ -146,7 +146,7 @@ impl Ui {
         self.focus.id = id;
         self.focus.since = Instant::now();
         if let Some(id) = id {
-            self.root.reveal(id);
+            self.root.reveal(id, false);
         }
     }
 
@@ -189,8 +189,16 @@ impl Ui {
         };
         self.focus.ring = true;
         self.set_focus(Some(stops[next]));
-        self.edit(Edit::SelectAll);
+        // Tab selects a single line, ready to be replaced.
+        if !self.focused_multiline() {
+            self.edit(Edit::SelectAll);
+        }
         true
+    }
+
+    fn focused_multiline(&self) -> bool {
+        let node = self.focus.id.and_then(|id| self.root.find(id));
+        node.is_some_and(|n| matches!(&n.content, Content::Input(field) if field.multiline()))
     }
 
     /// Apply an edit to the focused input, if there is one.
@@ -201,7 +209,8 @@ impl Ui {
         let Content::Input(field) = &mut node.content else {
             return false;
         };
-        field.edit(&mut self.fonts, edit, node.bounds.width);
+        field.edit(&mut self.fonts, edit);
+        node.show_caret();
         self.focus.since = Instant::now();
         true
     }
@@ -212,7 +221,7 @@ impl Ui {
         self.focus.last_press = None;
         let edited = self.edit(edit);
         if let Some(id) = self.focus.id.filter(|_| edited) {
-            self.root.reveal(id);
+            self.root.reveal(id, true);
         }
         edited
     }
@@ -253,6 +262,10 @@ impl Ui {
         let Content::Input(field) = &mut node.content else {
             return false;
         };
+        let multiline = field.multiline();
+        if key == Key::Enter && multiline {
+            return !modifiers.command && self.type_text(Edit::Insert("\n"));
+        }
         if key == Key::Enter {
             let Some(submit) = field.submit.as_mut().filter(|_| !repeat) else {
                 return false;
@@ -260,10 +273,25 @@ impl Ui {
             fused_reactive::batch(submit);
             return true;
         }
-        if let Some(motion) = field::motion(&key, modifiers) {
+        if let Some(motion) = field::motion(&key, modifiers, multiline) {
             return self.type_text(Edit::Move {
                 motion,
                 select: modifiers.shift,
+            });
+        }
+        if let (Key::PageUp | Key::PageDown, true) = (&key, multiline) {
+            let Some(caret) = field.caret_rect(node.bounds, 0.) else {
+                return false;
+            };
+            // Keep one line of the previous page in view.
+            let page = (node.bounds.height - 2. * caret.height).max(caret.height);
+            let page = if key == Key::PageUp { -page } else { page };
+            let middle = (caret.x, caret.y + caret.height / 2. + page);
+            let (x, y) = field.offset(node.bounds, 0., middle);
+            return self.type_text(if modifiers.shift {
+                Edit::Extend(x, y)
+            } else {
+                Edit::Place(x, y)
             });
         }
         let word = modifiers.word;
@@ -279,12 +307,13 @@ impl Ui {
             return match letter.as_str() {
                 "z" | "y" => {
                     let redo = letter == "y" || modifiers.shift;
-                    let changed = field.undo(&mut self.fonts, redo, node.bounds.width);
+                    let changed = field.undo(&mut self.fonts, redo);
                     if changed {
+                        node.show_caret();
                         let id = node.id;
                         self.focus.last_press = None;
                         self.focus.since = Instant::now();
-                        self.root.reveal(id);
+                        self.root.reveal(id, true);
                     }
                     changed
                 }
@@ -341,8 +370,8 @@ impl Ui {
                 }
                 self.press_text() || changed
             }
-            PointerEvent::Move(x, _) if self.focus.selecting => match self.text_offset(x) {
-                Some(x) => self.edit(Edit::Extend(x)),
+            PointerEvent::Move(x, y) if self.focus.selecting => match self.text_offset((x, y)) {
+                Some((x, y)) => self.edit(Edit::Extend(x, y)),
                 None => false,
             },
             PointerEvent::Release | PointerEvent::Cancel => {
@@ -353,15 +382,15 @@ impl Ui {
         }
     }
 
-    fn text_offset(&self, x: f32) -> Option<f32> {
+    fn text_offset(&self, point: (f32, f32)) -> Option<(f32, f32)> {
         let node = self.root.find(self.focus.id?)?;
         match &node.content {
-            Content::Input(field) => Some(field.offset(node.bounds, x)),
+            Content::Input(field) => Some(field.offset(node.bounds, node.scroll.offset.1, point)),
             _ => None,
         }
     }
 
-    /// One click places the caret, two select a word, three select everything.
+    /// One click places the caret, two select a word, three select the line.
     fn press_text(&mut self) -> bool {
         let Some(point) = self.pointer_position else {
             return false;
@@ -376,7 +405,7 @@ impl Ui {
         {
             return false;
         }
-        let Some(x) = self.text_offset(point.0) else {
+        let Some((x, y)) = self.text_offset(point) else {
             return false;
         };
         let now = Instant::now();
@@ -391,9 +420,9 @@ impl Ui {
         // A click ends any composition before moving the caret.
         self.edit(Edit::ClearCompose);
         self.edit(match self.focus.clicks {
-            1 => Edit::Place(x),
-            2 => Edit::SelectWord(x),
-            _ => Edit::SelectAll,
+            1 => Edit::Place(x, y),
+            2 => Edit::SelectWord(x, y),
+            _ => Edit::SelectLine(x, y),
         })
     }
 
@@ -423,7 +452,11 @@ impl Ui {
         match &node.content {
             // The IME can hide the caret while it composes. Report the field
             // then, because `None` would switch the IME off.
-            Content::Input(field) => Some(field.caret_rect(node.bounds).unwrap_or(node.bounds)),
+            Content::Input(field) => Some(
+                field
+                    .caret_rect(node.bounds, node.scroll.offset.1)
+                    .unwrap_or(node.bounds),
+            ),
             _ => None,
         }
     }

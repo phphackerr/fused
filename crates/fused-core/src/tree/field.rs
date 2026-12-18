@@ -1,6 +1,8 @@
-//! Single-line editable text bound to a string signal.
+//! Editable text bound to a string signal.
 use super::history::{History, Kind, Snapshot};
-use super::{Canvas, Content, DisabledStyle, Element, Length, Rc, Rect, RefCell, Subscription};
+use super::{
+    Canvas, Content, DisabledStyle, Element, Length, Overflow, Rc, Rect, RefCell, Subscription,
+};
 use fused_reactive::Signal;
 use fused_renderer::{Edit, Editor, Motion, Text, TextFace, Typesetter};
 
@@ -30,6 +32,8 @@ impl Default for InputStyle {
 }
 
 const WIDTH: f32 = 200.;
+/// Lines shown by a text area with an automatic height.
+const LINES: f32 = 3.;
 const SELECTION: u32 = 0x3b82f6;
 
 pub(super) type Request = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
@@ -45,6 +49,9 @@ pub(super) struct Field {
     size: f32,
     color: u32,
     line: f32,
+    /// Wrap text and keep line breaks.
+    multiline: bool,
+    /// Horizontal scroll of a single line. The element scrolls text areas.
     scroll: f32,
     history: History,
     pub submit: Option<Box<dyn FnMut()>>,
@@ -75,8 +82,23 @@ fn single_line(text: &str) -> String {
         .collect()
 }
 
+/// One kind of line break and no control characters except tabs.
+fn plain_lines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
 impl Field {
-    fn new(value: Signal<String>, size: f32, color: u32, style: InputStyle) -> Self {
+    fn new(
+        value: Signal<String>,
+        size: f32,
+        color: u32,
+        style: InputStyle,
+        multiline: bool,
+    ) -> Self {
         let request = Request::default();
         let watch = Subscription::new({
             let (value, request) = (value.clone(), request.clone());
@@ -98,6 +120,7 @@ impl Field {
             size,
             color,
             line: 0.,
+            multiline,
             scroll: 0.,
             history: History::default(),
             submit: None,
@@ -109,10 +132,21 @@ impl Field {
     pub fn connect(&self, request: &Rc<dyn Fn()>) {
         self.request.replace(Some(request.clone()));
     }
+    pub fn multiline(&self) -> bool {
+        self.multiline
+    }
+    /// Text that this kind of field can hold.
+    fn clean(&self, text: &str) -> String {
+        if self.multiline {
+            plain_lines(text)
+        } else {
+            single_line(text)
+        }
+    }
     pub fn text(&self) -> String {
         match &self.synced {
             Some(_) => self.editor.text(),
-            None => self.value.with(|value| single_line(value)),
+            None => self.value.with(|value| self.clean(value)),
         }
     }
     pub fn selected(&self) -> Option<String> {
@@ -125,7 +159,8 @@ impl Field {
     /// Size for automatic dimensions. The line height is known after `sync`.
     pub fn natural(&self) -> (f32, f32) {
         let [top, _, bottom, _] = self.style.padding;
-        (WIDTH, self.line + top + bottom)
+        let lines = if self.multiline { LINES } else { 1. };
+        (WIDTH, self.line * lines + top + bottom)
     }
 
     /// Show a value the application wrote since the last edit.
@@ -140,14 +175,16 @@ impl Field {
             .value
             .with(|v| (self.synced.as_ref() != Some(v)).then(|| v.clone()));
         let Some(value) = value else { return false };
-        self.editor.set_text(fonts, &single_line(&value));
+        let text = self.clean(&value);
+        self.editor.set_text(fonts, &text);
         self.synced = Some(value);
         // Old steps describe text that the application has replaced.
         self.history = History::default();
         true
     }
 
-    pub fn edit(&mut self, fonts: &mut Typesetter, edit: Edit, width: f32) {
+    /// The caller brings the caret into view afterwards.
+    pub fn edit(&mut self, fonts: &mut Typesetter, edit: Edit) {
         self.sync(fonts);
         let before = self.snapshot();
         let kind = match edit {
@@ -173,10 +210,12 @@ impl Field {
             }
         };
         match edit {
-            Edit::Insert(text) => self.editor.edit(fonts, Edit::Insert(&single_line(text))),
+            Edit::Insert(text) => {
+                let text = self.clean(text);
+                self.editor.edit(fonts, Edit::Insert(&text))
+            }
             _ => self.editor.edit(fonts, edit),
         }
-        self.follow(width);
         let text = self.editor.text();
         if text != before.text {
             self.history.record(before, kind);
@@ -197,7 +236,7 @@ impl Field {
     }
 
     /// Step back, or forward again with `redo`. Returns false at the end.
-    pub fn undo(&mut self, fonts: &mut Typesetter, redo: bool, width: f32) -> bool {
+    pub fn undo(&mut self, fonts: &mut Typesetter, redo: bool) -> bool {
         self.sync(fonts);
         let now = self.snapshot();
         let step = if redo {
@@ -209,16 +248,39 @@ impl Field {
             return false;
         };
         self.editor.restore(fonts, &text, selection);
-        self.follow(width);
         self.write(text);
         true
+    }
+
+    /// Break lines at the width of the element.
+    pub fn wrap(&mut self, fonts: &mut Typesetter, width: f32) {
+        let [_, right, _, left] = self.style.padding;
+        let width = (width - left - right).max(0.);
+        self.editor.wrap(fonts, Some(width));
+        if let Some(hint) = &mut self.hint {
+            hint.reflow(Some(width));
+        }
+    }
+
+    /// Height of the text with its vertical padding.
+    pub fn extent(&self) -> f32 {
+        let [top, _, bottom, _] = self.style.padding;
+        self.editor.height() + top + bottom
+    }
+
+    /// Top and bottom of the caret's line with the padding around it, from
+    /// the start of the scrolled content.
+    pub fn caret_span(&self) -> Option<(f32, f32)> {
+        let [top, _, bottom, _] = self.style.padding;
+        let caret = self.editor.caret()?;
+        Some((caret.y, caret.y + caret.height + top + bottom))
     }
 
     /// Keep the caret inside the visible part of a long line.
     pub fn follow(&mut self, width: f32) {
         let [_, right, _, left] = self.style.padding;
         let visible = (width - left - right).max(0.);
-        let caret = self.editor.caret().unwrap_or(self.scroll);
+        let caret = self.editor.caret().map_or(self.scroll, |caret| caret.x);
         let limit = (self.editor.width() + 1. - visible).max(0.);
         self.scroll = self
             .scroll
@@ -228,22 +290,37 @@ impl Field {
     }
 
     /// Convert a window coordinate into a position inside the text.
-    pub fn offset(&self, bounds: Rect, x: f32) -> f32 {
-        x - bounds.x - self.style.padding[3] + self.scroll
+    pub fn offset(&self, bounds: Rect, scroll: f32, (x, y): (f32, f32)) -> (f32, f32) {
+        let (left, top) = self.origin(bounds, scroll);
+        // A single line reacts to the pointer over its whole height.
+        let y = if self.multiline {
+            y - top
+        } else {
+            self.line / 2.
+        };
+        (x - left, y)
     }
 
-    /// Top of the text line, centered between the vertical paddings.
-    fn line_top(&self, bounds: Rect) -> f32 {
-        let [top, _, bottom, _] = self.style.padding;
-        bounds.y + top + (bounds.height - top - bottom - self.line) / 2.
+    /// Window position of the text. A single line is centered between the
+    /// vertical paddings.
+    fn origin(&self, bounds: Rect, scroll: f32) -> (f32, f32) {
+        let [top, _, bottom, left] = self.style.padding;
+        let y = if self.multiline {
+            top - scroll
+        } else {
+            top + (bounds.height - top - bottom - self.line) / 2.
+        };
+        (bounds.x + left - self.scroll, bounds.y + y)
     }
 
-    pub fn caret_rect(&self, bounds: Rect) -> Option<Rect> {
+    pub fn caret_rect(&self, bounds: Rect, scroll: f32) -> Option<Rect> {
+        let caret = self.editor.caret()?;
+        let (x, y) = self.origin(bounds, scroll);
         Some(Rect {
-            x: bounds.x + self.style.padding[3] - self.scroll + self.editor.caret()?,
-            y: self.line_top(bounds),
+            x: x + caret.x,
+            y: y + caret.y,
             width: 1.,
-            height: self.line,
+            height: caret.height,
         })
     }
 
@@ -252,6 +329,7 @@ impl Field {
         &self,
         canvas: &mut Canvas,
         bounds: Rect,
+        scroll: f32,
         outline: Option<u32>,
         caret: bool,
         disabled: Option<&DisabledStyle>,
@@ -274,8 +352,7 @@ impl Field {
             None => {}
         }
         let [_, right, _, left] = s.padding;
-        let x = bounds.x + left - self.scroll;
-        let y = self.line_top(bounds);
+        let (x, y) = self.origin(bounds, scroll);
         // Leave room for a caret at the very edge of the text.
         let inner = Rect {
             x: bounds.x + left - 1.,
@@ -285,12 +362,11 @@ impl Field {
         };
         canvas.clipped(inner, 0., |canvas| {
             if outline.is_some() {
-                for (start, end) in self.editor.selection() {
+                for area in self.editor.selection() {
                     let area = Rect {
-                        x: x + start,
-                        y,
-                        width: end - start,
-                        height: self.line,
+                        x: x + area.x,
+                        y: y + area.y,
+                        ..area
                     };
                     canvas.rounded_rect(area, 0., mix(background, SELECTION, 0.35));
                 }
@@ -302,7 +378,7 @@ impl Field {
             }
             if caret
                 && outline.is_some()
-                && let Some(area) = self.caret_rect(bounds)
+                && let Some(area) = self.caret_rect(bounds, scroll)
             {
                 canvas.rounded_rect(area, 0., self.color);
             }
@@ -314,8 +390,45 @@ impl Element {
     /// Single-line text input. Edits write to `value`, and other writes to
     /// `value` replace the text.
     pub fn input(value: Signal<String>, size: f32, color: u32, style: InputStyle) -> Self {
-        let field = Field::new(value, size, color, style);
+        let field = Field::new(value, size, color, style, false);
         Self::new(Content::Input(Box::new(field)), 0., 0.).dimensions(Length::Auto, Length::Auto)
+    }
+
+    /// Text input with several lines. Long lines wrap, and text that does not
+    /// fit scrolls. An automatic height shows three lines.
+    pub fn textarea(value: Signal<String>, size: f32, color: u32, style: InputStyle) -> Self {
+        let field = Field::new(value, size, color, style, true);
+        Self::new(Content::Input(Box::new(field)), 0., 0.)
+            .dimensions(Length::Auto, Length::Auto)
+            .overflow(Overflow::Hidden, Overflow::Auto)
+    }
+
+    /// Break lines for the current size and find how far the text scrolls.
+    pub(super) fn wrap_field(&mut self, fonts: &mut Typesetter) {
+        if let Content::Input(field) = &mut self.content {
+            if field.multiline {
+                field.wrap(fonts, self.bounds.width);
+                self.scroll.resize(self.bounds, (0., field.extent()));
+            } else {
+                field.follow(self.bounds.width);
+            }
+        }
+    }
+
+    /// Scroll the text to its caret after an edit.
+    pub(super) fn show_caret(&mut self) {
+        let Content::Input(field) = &mut self.content else {
+            return;
+        };
+        if !field.multiline {
+            field.follow(self.bounds.width);
+            return;
+        }
+        self.scroll.resize(self.bounds, (0., field.extent()));
+        if let Some((top, bottom)) = field.caret_span() {
+            let offset = &mut self.scroll.offset.1;
+            *offset = offset.max(bottom - self.bounds.height).min(top).max(0.);
+        }
     }
 
     /// Hint shown while an input is empty.
@@ -345,7 +458,7 @@ impl Element {
         match &mut self.content {
             Content::Input(field) => {
                 if field.sync(fonts) {
-                    field.follow(self.bounds.width)
+                    self.wrap_field(fonts)
                 }
             }
             Content::Flex { children, .. } => {
@@ -359,19 +472,30 @@ impl Element {
 }
 
 /// Map a navigation key to a caret movement.
-pub(super) fn motion(key: &crate::Key, m: crate::Modifiers) -> Option<Motion> {
+pub(super) fn motion(key: &crate::Key, m: crate::Modifiers, multiline: bool) -> Option<Motion> {
     use crate::Key;
-    // ⌘ with an arrow jumps to the edge of the line on macOS.
+    // ⌘ with an arrow jumps to the edge of the line or text on macOS.
     let edge = m.command && !m.word;
-    Some(match key {
-        Key::Left if edge => Motion::Start,
-        Key::Right if edge => Motion::End,
+    let motion = match key {
+        Key::Left if edge => Motion::LineStart,
+        Key::Right if edge => Motion::LineEnd,
         Key::Left if m.word => Motion::WordLeft,
         Key::Right if m.word => Motion::WordRight,
         Key::Left => Motion::Left,
         Key::Right => Motion::Right,
-        Key::Home | Key::Up => Motion::Start,
-        Key::End | Key::Down => Motion::End,
+        Key::Up if edge => Motion::Start,
+        Key::Down if edge => Motion::End,
+        Key::Up => Motion::Up,
+        Key::Down => Motion::Down,
+        Key::Home if m.command => Motion::Start,
+        Key::End if m.command => Motion::End,
+        Key::Home => Motion::LineStart,
+        Key::End => Motion::LineEnd,
         _ => return None,
+    };
+    Some(match motion {
+        Motion::Up | Motion::LineStart if !multiline => Motion::Start,
+        Motion::Down | Motion::LineEnd if !multiline => Motion::End,
+        _ => motion,
     })
 }

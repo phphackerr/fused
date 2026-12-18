@@ -418,14 +418,14 @@ impl Generator<'_> {
                 "align-items and justify-content require a div or a label",
             ));
         }
-        let text_input = node.tag == "input" && !node.checkbox;
+        let text_input = node.is_text_input();
         if !(node.is_container() || text_input) && style.padding.any() {
             return Err(Error::at(
                 node.offset,
                 "padding requires a div, a label or a text input",
             ));
         }
-        if (node.is_container() || matches!(node.tag, "input" | "img"))
+        if (node.is_container() || matches!(node.tag, "input" | "textarea" | "img"))
             && (style.text_align.is_some()
                 || style.font_weight.is_some()
                 || style.font_family.is_some()
@@ -446,13 +446,13 @@ impl Generator<'_> {
                 "a :focus background requires a text input",
             ));
         }
-        if !matches!(node.tag, "input" | "button") && style.outline.is_some() {
+        if !matches!(node.tag, "input" | "textarea" | "button") && style.outline.is_some() {
             return Err(Error::at(
                 node.offset,
                 "outline-color requires an input or a button",
             ));
         }
-        if !matches!(node.tag, "input" | "button") && style.disabled.any() {
+        if !matches!(node.tag, "input" | "textarea" | "button") && style.disabled.any() {
             return Err(Error::at(
                 node.offset,
                 format!(
@@ -484,7 +484,7 @@ impl Generator<'_> {
                 ),
             ));
         }
-        if !matches!(node.tag, "button" | "input" | "img")
+        if !matches!(node.tag, "button" | "input" | "textarea" | "img")
             && style.background.is_none()
             && style.overflow_x.is_none()
             && style.overflow_y.is_none()
@@ -570,7 +570,7 @@ impl Generator<'_> {
             self.image(node, &style)?
         } else if node.checkbox {
             self.checkbox(node, &style)?
-        } else if node.tag == "input" {
+        } else if text_input {
             self.input_element(node, style.clone())?
         } else {
             let mut reads = Reads::new(&self.bindings);
@@ -707,7 +707,7 @@ impl Generator<'_> {
         // Inputs draw their border inside the field; every other element
         // strokes it around its bounds. A missing color falls back to the
         // text color, like CSS `currentColor`.
-        if node.tag != "input" {
+        if !matches!(node.tag, "input" | "textarea") {
             let edges = style.border.resolve(style.color);
             if edges.iter().any(Option::is_some) {
                 if let Some((width, color)) = edges[0]

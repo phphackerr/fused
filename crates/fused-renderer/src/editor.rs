@@ -1,5 +1,6 @@
+use crate::Rect;
 use crate::text::{Typesetter, style};
-use parley::{Layout, PlainEditor, PlainEditorDriver};
+use parley::{BoundingBox, Layout, PlainEditor, PlainEditorDriver};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
@@ -7,11 +8,15 @@ pub enum Motion {
     Right,
     WordLeft,
     WordRight,
+    Up,
+    Down,
+    LineStart,
+    LineEnd,
     Start,
     End,
 }
 
-/// Horizontal positions are logical pixels from the start of the text.
+/// Points are logical pixels from the top left corner of the text.
 #[derive(Clone, Copy, Debug)]
 pub enum Edit<'a> {
     Insert(&'a str),
@@ -26,15 +31,17 @@ pub enum Edit<'a> {
         select: bool,
     },
     SelectAll,
-    SelectWord(f32),
-    Place(f32),
-    Extend(f32),
+    SelectWord(f32, f32),
+    /// The text between two line breaks.
+    SelectLine(f32, f32),
+    Place(f32, f32),
+    Extend(f32, f32),
     /// Show uncommitted IME text with an optional caret range inside it.
     Compose(&'a str, Option<(usize, usize)>),
     ClearCompose,
 }
 
-/// A shaped line of editable text with a caret and a selection.
+/// Shaped editable text with a caret and a selection.
 pub struct Editor(PlainEditor<[u8; 4]>);
 
 impl Editor {
@@ -79,7 +86,6 @@ impl Editor {
         let mut d = self.driver(fonts);
         d.refresh_layout();
         let end = d.editor.raw_text().len();
-        let y = d.editor.try_layout().map_or(0., Layout::height) / 2.;
         match edit {
             Edit::Insert(text) => d.insert_or_replace_selection(text),
             Edit::Backspace { word: false } => d.backdelete(),
@@ -95,6 +101,14 @@ impl Editor {
                 (Motion::WordLeft, true) => d.select_word_left(),
                 (Motion::WordRight, false) => d.move_word_right(),
                 (Motion::WordRight, true) => d.select_word_right(),
+                (Motion::Up, false) => d.move_up(),
+                (Motion::Up, true) => d.select_up(),
+                (Motion::Down, false) => d.move_down(),
+                (Motion::Down, true) => d.select_down(),
+                (Motion::LineStart, false) => d.move_to_line_start(),
+                (Motion::LineStart, true) => d.select_to_line_start(),
+                (Motion::LineEnd, false) => d.move_to_line_end(),
+                (Motion::LineEnd, true) => d.select_to_line_end(),
                 // Parley 0.6 ignores `move_to_text_start` in single-line text.
                 (Motion::Start, false) => d.move_to_byte(0),
                 (Motion::Start, true) => d.extend_selection_to_byte(0),
@@ -102,9 +116,10 @@ impl Editor {
                 (Motion::End, true) => d.extend_selection_to_byte(end),
             },
             Edit::SelectAll => d.select_all(),
-            Edit::SelectWord(x) => d.select_word_at_point(x, y),
-            Edit::Place(x) => d.move_to_point(x, y),
-            Edit::Extend(x) => d.extend_selection_to_point(x, y),
+            Edit::SelectWord(x, y) => d.select_word_at_point(x, y),
+            Edit::SelectLine(x, y) => d.select_hard_line_at_point(x, y),
+            Edit::Place(x, y) => d.move_to_point(x, y),
+            Edit::Extend(x, y) => d.extend_selection_to_point(x, y),
             Edit::Compose("", _) | Edit::ClearCompose => d.clear_compose(),
             Edit::Compose(text, cursor) => d.set_compose(text, cursor),
         }
@@ -125,18 +140,25 @@ impl Editor {
         self.0.selected_text()
     }
 
-    /// Caret position, unless the IME asked to hide it.
-    pub fn caret(&self) -> Option<f32> {
-        self.0.cursor_geometry(0.).map(|r| r.x0 as f32)
+    /// Caret position, unless the IME asked to hide it. The width is zero.
+    pub fn caret(&self) -> Option<Rect> {
+        self.0.cursor_geometry(0.).map(rect)
     }
 
-    /// Start and end of each selected stretch. Bidirectional text can have several.
-    pub fn selection(&self) -> Vec<(f32, f32)> {
-        self.0
-            .selection_geometry()
-            .into_iter()
-            .map(|(r, _)| (r.x0 as f32, r.x1 as f32))
-            .collect()
+    /// Selected areas. One line of bidirectional text can have several.
+    pub fn selection(&self) -> Vec<Rect> {
+        let areas = self.0.selection_geometry();
+        areas.into_iter().map(|(area, _)| rect(area)).collect()
+    }
+
+    /// Wrap lines at a width, or keep one line with `None`.
+    pub fn wrap(&mut self, fonts: &mut Typesetter, width: Option<f32>) {
+        self.0.set_width(width.map(|width| width.max(1.)));
+        self.driver(fonts).refresh_layout();
+    }
+
+    pub fn height(&self) -> f32 {
+        self.layout().map_or(0., Layout::height)
     }
 
     pub fn width(&self) -> f32 {
@@ -144,5 +166,14 @@ impl Editor {
     }
     pub(crate) fn layout(&self) -> Option<&Layout<[u8; 4]>> {
         self.0.try_layout()
+    }
+}
+
+fn rect(area: BoundingBox) -> Rect {
+    Rect {
+        x: area.x0 as f32,
+        y: area.y0 as f32,
+        width: (area.x1 - area.x0) as f32,
+        height: (area.y1 - area.y0) as f32,
     }
 }

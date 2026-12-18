@@ -20,6 +20,8 @@ pub(super) enum Kind {
 }
 
 const LIMIT: usize = 200;
+/// Total text kept in steps, so a large document stays cheap to edit.
+const BYTES: usize = 4 << 20;
 
 #[derive(Default)]
 pub(super) struct History {
@@ -41,10 +43,11 @@ impl History {
         };
         self.open = Some(kind);
         if !joins {
-            if self.undo.len() == LIMIT {
-                self.undo.remove(0);
-            }
             self.undo.push(before);
+            let mut bytes: usize = self.undo.iter().map(|step| step.text.len()).sum();
+            while self.undo.len() > 1 && (self.undo.len() > LIMIT || bytes > BYTES) {
+                bytes -= self.undo.remove(0).text.len();
+            }
         }
     }
 

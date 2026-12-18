@@ -385,7 +385,7 @@ impl Element {
                 let width = layout.size.width - border[1] - border[3];
                 label.borrow_mut().measure(fonts, Some(width));
             }
-            Content::Input(field) => field.follow(self.bounds.width),
+            Content::Input(_) => self.wrap_field(fonts),
             Content::Flex {
                 children, padding, ..
             } => {
