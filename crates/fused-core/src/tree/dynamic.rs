@@ -200,9 +200,7 @@ impl Element {
         for child in children.iter_mut() {
             changed |= child.reconcile()?
         }
-        if changed {
-            self.measure_group();
-        }
+
         Ok(changed)
     }
 

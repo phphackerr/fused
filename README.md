@@ -10,6 +10,7 @@ Use a recent stable Rust toolchain with Cargo and a desktop session with a wgpu 
 
 | Command | What to try |
 | --- | --- |
+| `cargo run -p fused-reader` | Resize the window, scroll through the article, and expand the harbour note. |
 | `cargo run -p fused-counter` | Click Increment and watch the derived value change. |
 | `cargo run -p fused-tasks` | Toggle a task, reverse the list, then remove another task. The checked state follows the task ID. |
 | `cargo run -p fused-slot` | Hide and reopen a panel containing parent-supplied content. |
@@ -38,7 +39,7 @@ Use a recent stable Rust toolchain with Cargo and a desktop session with a wgpu 
 
 Start with the [counter source](examples/counter/src/App.fused). Its [build script](examples/counter/build.rs) compiles the component and its styles before Rust builds the application. The [task list](examples/tasks/src/App.fused) adds typed props, events, slots, two-way bindings, and keyed rows.
 
-The current layout system uses fixed pixel dimensions for text. Long text can overflow. Controls currently use pointer input. See the [architecture and supported syntax](ARCHITECTURE.md) for implementation details and planned features.
+The [reader example](examples/reader/src/App.fused) uses automatic text measurement, wrapping, percentage dimensions, and a scrollable panel. Width and height accept `auto`, pixels, or percentages. Controls currently use pointer input. See the [architecture and supported syntax](ARCHITECTURE.md) for implementation details and planned features.
 
 ## Check a change
 

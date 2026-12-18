@@ -41,7 +41,7 @@ fn unsupported_inputs_are_diagnostics() {
         "<div><p></div>",
         "<p>{1 + }</p>",
         "<button onclick={missing}>go</button>",
-        "<p>ok</p><style>p { width: 25%; }</style>",
+        "<p>ok</p><style>p { width: 25vw; }</style>",
         "<p>ok</p><style>p { color: transparent; }</style>",
         "<script>let x=state(0);",
         "<div><p>{foo</p></div>",

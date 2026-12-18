@@ -1,0 +1,43 @@
+<script>
+    let expanded = state(false);
+    fn toggle() {
+        expanded = !expanded;
+    }
+</script>
+
+<div class="page">
+    <div class="heading">
+        <span class="edition">FIELD NOTES    /    01</span>
+        <h1>The quiet coast</h1>
+    </div>
+    <div class="reader">
+        <span class="time">06:15   ·   Low tide</span>
+        <p>The first ferry has yet to leave the harbour. From the old stone steps, a line of footprints crosses the wet sand and ends at a small red boat.</p>
+        <button onclick={toggle}>Toggle harbour note</button>
+        {#if expanded}
+            <p class="aside">A note from the harbour master: the red boat belongs to the lighthouse keeper. On calm mornings he rows across to collect his mail.</p>
+        {/if}
+        <span class="time">08:40   ·   North path</span>
+        <p>Beyond the last white cottage the road narrows to a path. The grass is bent inland, combed by years of salt wind. At every bend a different island appears.</p>
+        <span class="time">11:20   ·   The headland</span>
+        <p>The lighthouse door is painted the same red as the boat. A brass bell hangs beside it. Someone has tucked a folded newspaper between the railings.</p>
+        <span class="time">14:05   ·   High tide</span>
+        <p>When we return, the footprints have vanished. The boat is tied to the top step, rocking gently in the warm afternoon light.</p>
+        <span class="end">END OF ENTRY</span>
+    </div>
+</div>
+
+<style>
+    .page { width: 100%; height: 100%; gap: 18px; background: #eeeae0; color: #192e2a; }
+    .heading { width: 86%; gap: 6px; }
+    .edition { font-size: 12px; color: #a34629; }
+    h1 { font-size: 32px; }
+    .reader { width: 86%; height: 68%; overflow-y: auto; padding: 24px; gap: 16px; background: #fffdf8; border-radius: 18px; }
+    .time { font-size: 15px; color: #a34629; }
+    p { width: 100%; font-size: 18px; }
+    button { width: 100%; height: 42px; font-size: 15px; background: #21574b; color: white; border-radius: 10px; }
+    button:hover { background: #2d7060; }
+    button:active { background: #174038; }
+    .aside { font-size: 16px; color: #21574b; }
+    .end { font-size: 12px; color: #776e5e; }
+</style>

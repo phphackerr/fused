@@ -2,7 +2,7 @@
 
 Fused is a native GUI framework for Rust. Developers describe interfaces in single-file `.fused` components, write application logic in Rust, and style elements with CSS. The application opens a native window and draws its own UI without a WebView, Chromium, JavaScript, or a separate frontend server.
 
-**Project status.** The workspace defines twelve framework crates and three compiled examples under `MIT OR Apache-2.0`. Native rendering and a retained Rust UI with reactive text bindings are available in the workspace. The compiler supports the subset documented below. The remaining syntax and developer commands are design targets. Published 0.0.1 packages are placeholders.
+**Project status.** The workspace defines twelve framework crates and four compiled examples under `MIT OR Apache-2.0`. Native rendering and a retained Rust UI with reactive text bindings are available in the workspace. The compiler supports the subset documented below. The remaining syntax and developer commands are design targets. Published 0.0.1 packages are placeholders.
 
 ## Running the native example
 
@@ -12,11 +12,27 @@ The application receives logical coordinates. The window layer converts physical
 
 ## Current Rust runtime
 
-The counter builds a nested tree of fixed-size elements once. Each element owns a stable `NodeId`. A button handler writes a `Signal<u64>`, and a lazy `Memo` computes twice its value. `Element::bound_text` keeps a subscription alive for the lifetime of its node. Each evaluation tracks the signals and memos it actually reads. Dropping a subtree disconnects its bindings.
+The counter builds a nested tree of elements once. Each element owns a stable `NodeId`. A button handler writes a `Signal<u64>`, and a lazy `Memo` computes twice its value. `Element::bound_text` keeps a subscription alive for the lifetime of its node. Each evaluation tracks the signals and memos it actually reads. Dropping a subtree disconnects its bindings.
 
-Updates run synchronously on the UI thread. The runtime invalidates dependent memos before delivering subscriptions. A changed string evicts only its own shaped text and requests a redraw. Unchanged labels reuse their cached glyph layout. The renderer still records and presents a full scene per frame. Automatic content sizing and partial GPU repainting are outside the current implementation.
+Updates run synchronously on the UI thread. The runtime invalidates dependent memos before delivering subscriptions. A changed string evicts only its own shaped text and requests a redraw. Unchanged labels reuse their cached glyph layout. The renderer still records and presents a full scene per frame. A change to the text or the available width can also change geometry. The renderer does not yet perform partial GPU repainting.
 
 Run `cargo test --workspace --all-features --all-targets --locked` to include the counter interaction test.
+
+## Text measurement and scrolling
+
+Run `cargo run -p fused-reader` and resize the window. The [article](examples/reader/src/App.fused) keeps its heading outside the scrolling panel.
+
+```css
+.page { width: 100%; height: 100%; }
+.reader { width: 86%; height: 68%; padding: 24px; overflow-y: auto; }
+p { width: 100%; height: auto; }
+```
+
+- Dimensions default to `auto` in templates. The viewport provides a definite containing block for the root. Percentages resolve against the parent content box. Give the parent a definite height when using percentage heights. Explicit dimensions include padding.
+- Taffy requests intrinsic measurements from Parley. Text wraps at word boundaries, with fallback breaks for long tokens. A changed string invalidates its own shaped glyphs. Resizing reuses glyphs and recomputes line breaks. A fixed height clips excess lines.
+- A div accepts `overflow`, `overflow-x`, or `overflow-y` with one value of `visible`, `hidden`, `auto`, or `scroll`. A non-visible mode creates a clip for the container. Both `auto` and `scroll` show overlay thumbs only when content exceeds the available space. Set a constrained height for vertical scrolling or use a row with wide children for horizontal scrolling.
+- Wheel and trackpad deltas go to the innermost scrollable container under the pointer. Any remaining distance propagates outward. Dragging the thumb scrolls directly. Offsets are clamped after layout changes. Drawing and pointer input use the same translated child coordinates.
+- In Rust, use `Element::text_label` for measured text or override any element with `.dimensions(Length::Percent(80.), Length::Auto)`. Use `.overflow(Overflow::Visible, Overflow::Auto)` on a container. Existing explicit pixel constructors remain available.
 
 ## Compiling a single-file component
 
@@ -26,7 +42,7 @@ The current implementation accepts the following subset.
 
 - An optional inline script, one root element, and an optional trailing style block. A `div` lays out a centered column by default and accepts `flex-direction: row`, `gap`, and uniform pixel `padding`. Explicit container sizes include padding. Text elements (`h1`, `p`, `span`) accept plain text and Rust expressions in braces. Buttons have static labels and an `onclick={handler}` attribute.
 - Declare state with `let count = state(0_u64);` and computed values with `let doubled = derived(count * 2);`. Reference earlier bindings by name in derived values. A synchronous handler accepts zero or one typed parameter, can call a Rust function or an event callback, and can assign to state with `=`, `+=`, and `-=`. Use simple expressions without local shadowing or macros that capture reactive names.
-- Tag and class selectors apply within the current component. The compiler evaluates CSS with Lightning CSS and emits numeric arguments for the Rust constructors. Supported styles include opaque backgrounds and corner radii on containers and labels, inherited color and font size, fixed pixel dimensions, button radius, and button backgrounds for normal, hover, and active states. Use pixel lengths. The runtime has no CSS parser dependency.
+- Tag and class selectors apply within the current component. The compiler evaluates CSS with Lightning CSS and emits numeric arguments for the Rust constructors. Supported styles include opaque backgrounds and corner radii on containers and labels, inherited color and font size, automatic, pixel, and percentage dimensions, button radius, and button backgrounds for normal, hover, and active states. Use pixels for font size, gap, uniform padding, and corner radius. The runtime has no CSS parser dependency.
 - `fused.map` starts with the input path. Each subsequent row contains the generated line, input line, and input column, all one-based. This is a statement-level mapping. A single generated statement can contain several expressions. The compiler reports its own errors at source locations. Translating rustc JSON diagnostics through the map remains work for the CLI and LSP.
 
 The following design sections also describe features beyond this subset. For external scripts, evaluate a generated bindings contract that lets rust-analyzer handle ordinary Rust modules directly. For devices without the required GPU support, evaluate a software renderer behind the drawing API. Neither extension is implemented yet.

@@ -3,7 +3,7 @@ mod gpu;
 mod text;
 
 pub use gpu::{RenderError, Renderer};
-pub use text::Text;
+pub use text::{Text, Typesetter};
 use vello::{
     Scene,
     kurbo::{Affine, RoundedRect},
@@ -64,6 +64,23 @@ impl Canvas {
 
     pub fn shape(&mut self, value: &str, size: f32) -> Text {
         self.text.shape(value, size)
+    }
+
+    /// Clip a subtree in the same logical coordinate space as its contents.
+    pub fn clipped(&mut self, bounds: Rect, radius: f32, draw: impl FnOnce(&mut Self)) {
+        if bounds.width <= 0. || bounds.height <= 0. {
+            return;
+        }
+        let shape = RoundedRect::new(
+            bounds.x.into(),
+            bounds.y.into(),
+            (bounds.x + bounds.width).into(),
+            (bounds.y + bounds.height).into(),
+            radius as f64,
+        );
+        self.scene.push_clip_layer(self.transform, &shape);
+        draw(self);
+        self.scene.pop_layer();
     }
 
     pub fn draw_text(&mut self, text: &Text, x: f32, y: f32, color: u32) {

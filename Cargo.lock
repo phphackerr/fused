@@ -687,6 +687,14 @@ name = "fused-reactive"
 version = "0.0.1"
 
 [[package]]
+name = "fused-reader"
+version = "0.0.1"
+dependencies = [
+ "fused",
+ "fused-compiler",
+]
+
+[[package]]
 name = "fused-renderer"
 version = "0.0.1"
 dependencies = [

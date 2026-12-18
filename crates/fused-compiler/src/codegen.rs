@@ -3,12 +3,31 @@ use crate::{
     parser::{Component, Node, Part},
     style::{Rules, Style},
 };
+use fused_style::{Length, Overflow};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use syn::{Expr, Item, Pat, Stmt, spanned::Spanned, visit_mut::VisitMut};
 mod component;
+
+fn dimension(length: Option<Length>) -> TokenStream {
+    match length.unwrap_or_default() {
+        Length::Auto => quote!(::fused::prelude::Length::Auto),
+        Length::Px(value) => quote!(::fused::prelude::Length::Px(#value)),
+        Length::Percent(value) => quote!(::fused::prelude::Length::Percent(#value)),
+    }
+}
+
+fn overflow(mode: Option<Overflow>) -> TokenStream {
+    let variant = match mode.unwrap_or_default() {
+        Overflow::Visible => quote!(Visible),
+        Overflow::Hidden => quote!(Hidden),
+        Overflow::Scroll => quote!(Scroll),
+        Overflow::Auto => quote!(Auto),
+    };
+    quote!(::fused::prelude::Overflow::#variant)
+}
 
 #[derive(Default, Clone)]
 struct Bindings {
@@ -243,9 +262,12 @@ impl Generator<'_> {
         }
         let id = format_ident!("__fused_node_{}", self.next);
         self.next += 1;
-        let width = style.width.unwrap_or(230.);
+        let width = dimension(style.width);
         let size = style.font.unwrap_or(16.);
-        let height = style.height.unwrap_or(size * 1.5);
+        let height = dimension(style.height);
+        if node.tag != "div" && (style.overflow_x.is_some() || style.overflow_y.is_some()) {
+            return Err(Error::at(node.offset, "overflow requires a div"));
+        }
         let color = style.color.unwrap_or(0);
         let element = quote!(::fused::prelude::Element);
         let mut at = node.offset;
@@ -275,18 +297,12 @@ impl Generator<'_> {
                 let radius = style.radius.unwrap_or_default();
                 code = quote!(#code.surface(#background,#radius));
             }
-            if style.width.is_some() || style.height.is_some() {
-                let width = style.width.map_or_else(
-                    || quote!(::core::option::Option::None),
-                    |w| quote!(::core::option::Option::Some(#w)),
-                );
-                let height = style.height.map_or_else(
-                    || quote!(::core::option::Option::None),
-                    |h| quote!(::core::option::Option::Some(#h)),
-                );
-                code = quote!(#code.sized(#width,#height));
+            if style.overflow_x.is_some() || style.overflow_y.is_some() {
+                let x = overflow(style.overflow_x);
+                let y = overflow(style.overflow_y);
+                code = quote!(#code.overflow(#x,#y));
             }
-            code
+            quote!(#code.dimensions(#width,#height))
         } else {
             let mut reads = Reads::new(&self.bindings);
             let mut pattern = String::new();
@@ -331,10 +347,10 @@ impl Generator<'_> {
                 let hover = style.hover.unwrap_or(normal);
                 let pressed = style.active.unwrap_or(hover);
                 let radius = style.radius.unwrap_or_default();
-                quote!(#element::button(#pattern,#size,#color,(#width,#height),::fused::prelude::ButtonStyle{normal:#normal,hover:#hover,pressed:#pressed,radius:#radius},#action))
+                quote!(#element::button(#pattern,#size,#color,(0.,0.),::fused::prelude::ButtonStyle{normal:#normal,hover:#hover,pressed:#pressed,radius:#radius},#action).dimensions(#width,#height))
             } else {
                 let mut code = if expressions.is_empty() {
-                    quote!(#element::label(#pattern,#size,#color,(#width,#height)))
+                    quote!(#element::label(#pattern,#size,#color,(0.,0.)).dimensions(#width,#height))
                 } else {
                     let captures = reads.capture();
                     let text = if let [expr] = expressions.as_slice()
@@ -344,7 +360,7 @@ impl Generator<'_> {
                     } else {
                         quote!(format!(#format_pattern,#(#expressions),*))
                     };
-                    quote!({#captures #element::bound_text(move||#text,#size,#color,(#width,#height))})
+                    quote!({#captures #element::bound_text(move||#text,#size,#color,(0.,0.)).dimensions(#width,#height)})
                 };
                 if let Some(background) = style.background {
                     let radius = style.radius.unwrap_or_default();

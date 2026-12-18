@@ -4,7 +4,7 @@ use std::sync::Arc;
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, MouseButton, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     window::{CursorIcon, Window, WindowId},
 };
@@ -22,6 +22,9 @@ pub enum WindowError {
 }
 
 pub trait Application {
+    fn scroll(&mut self, _dx: f32, _dy: f32) -> bool {
+        false
+    }
     /// Apply pending structural changes before drawing a frame.
     fn prepare(&mut self) -> Result<(), WindowError> {
         Ok(())
@@ -137,6 +140,19 @@ impl<A: Application> Host<A> {
                 Some(PointerEvent::Move(p.x, p.y))
             }
             WindowEvent::CursorLeft { .. } => Some(PointerEvent::Leave),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 40., y * 40.),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        let p = p.to_logical::<f32>(window.scale_factor());
+                        (p.x, p.y)
+                    }
+                };
+                if self.app.scroll(-dx, -dy) {
+                    window.request_redraw()
+                }
+                None
+            }
             WindowEvent::Focused(false) => Some(PointerEvent::Cancel),
             WindowEvent::MouseInput {
                 state,

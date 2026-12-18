@@ -1,7 +1,5 @@
-//! Retained, fixed-size elements laid out in logical pixels.
-use crate::{
-    Application, ButtonState, Canvas, PointerEvent, Rect, WindowError, layout::layout_flex,
-};
+//! Retained elements laid out in logical pixels.
+use crate::{Application, ButtonState, Canvas, Length, Overflow, PointerEvent, Rect, WindowError};
 use fused_reactive::Subscription;
 use std::{
     cell::RefCell,
@@ -10,6 +8,9 @@ use std::{
 };
 
 mod dynamic;
+mod geometry;
+mod scroll;
+use scroll::Scroll;
 mod label;
 use label::Label;
 
@@ -67,8 +68,9 @@ pub struct Element {
     id: NodeId,
     bounds: Rect,
     background: Option<u32>,
-    explicit_width: Option<f32>,
-    explicit_height: Option<f32>,
+    width: Length,
+    height: Length,
+    scroll: Scroll,
     radius: f32,
     content: Content,
     button: Option<Button>,
@@ -88,8 +90,9 @@ impl Element {
                 ..Default::default()
             },
             background: None,
-            explicit_width: None,
-            explicit_height: None,
+            width: Length::Px(width),
+            height: Length::Px(height),
+            scroll: Scroll::default(),
             radius: 0.,
             content,
             button: None,
@@ -128,13 +131,33 @@ impl Element {
     pub fn sized(mut self, width: Option<f32>, height: Option<f32>) -> Self {
         if let Some(width) = width {
             self.bounds.width = width.max(0.);
-            self.explicit_width = Some(self.bounds.width);
+            self.width = Length::Px(self.bounds.width);
         }
         if let Some(height) = height {
             self.bounds.height = height.max(0.);
-            self.explicit_height = Some(self.bounds.height);
+            self.height = Length::Px(self.bounds.height);
         }
         self
+    }
+
+    /// Set each axis independently, including auto and parent-relative sizes.
+    pub fn dimensions(mut self, width: Length, height: Length) -> Self {
+        self.width = width;
+        self.height = height;
+        self
+    }
+
+    /// Measure a label from its shaped text within the available width.
+    pub fn text_label(value: impl Into<String>, size: f32, color: u32) -> Self {
+        Self::label(value, size, color, (0., 0.)).dimensions(Length::Auto, Length::Auto)
+    }
+
+    pub fn line_count(&self) -> Option<usize> {
+        if let Content::Label { label, .. } = &self.content {
+            label.borrow().line_count()
+        } else {
+            None
+        }
     }
 
     /// Centers the children and sizes this group to their combined extent.
@@ -149,7 +172,7 @@ impl Element {
 
     fn flex(children: impl IntoIterator<Item = Element>, gap: f32, row: bool) -> Self {
         let children = children.into_iter().collect();
-        let mut group = Self::new(
+        let group = Self::new(
             Content::Flex {
                 children,
                 gap,
@@ -159,43 +182,18 @@ impl Element {
             0.,
             0.,
         );
-        group.measure_group();
-        group
+
+        group.dimensions(Length::Auto, Length::Auto)
     }
 
     /// Uniform logical-pixel padding inside a flex container.
     pub fn padded(mut self, amount: f32) -> Self {
         if let Content::Flex { padding, .. } = &mut self.content {
             *padding = amount.max(0.);
-            self.measure_group();
         }
         self
     }
 
-    fn measure_group(&mut self) {
-        let Content::Flex {
-            children,
-            gap,
-            row,
-            padding,
-        } = &self.content
-        else {
-            return;
-        };
-        let mut main = 0_f32;
-        let mut cross = 0_f32;
-        for (i, c) in children.iter().filter(|c| !c.hidden()).enumerate() {
-            let (w, h) = (c.bounds.width, c.bounds.height);
-            if i > 0 {
-                main += gap
-            }
-            main += if *row { w } else { h };
-            cross = cross.max(if *row { h } else { w });
-        }
-        let (w, h) = if *row { (main, cross) } else { (cross, main) };
-        self.bounds.width = self.explicit_width.unwrap_or(w + 2. * padding);
-        self.bounds.height = self.explicit_height.unwrap_or(h + 2. * padding);
-    }
     pub fn label(value: impl Into<String>, size: f32, color: u32, bounds: (f32, f32)) -> Self {
         let label = Rc::new(RefCell::new(Label::new(value.into(), size, color)));
         Self::new(
@@ -255,43 +253,6 @@ impl Element {
         Self::new(Content::Custom(Box::new(draw)), bounds.0, bounds.1)
     }
 
-    fn place(&mut self, bounds: Rect) -> Result<(), WindowError> {
-        self.bounds = bounds;
-        if let Some(mount) = self.mount.take() {
-            self.cleanup = Some(mount())
-        }
-        if let Content::Flex {
-            children,
-            gap,
-            row,
-            padding,
-        } = &mut self.content
-        {
-            let sizes = children
-                .iter()
-                .filter(|c| !c.hidden())
-                .map(|c| (c.bounds.width, c.bounds.height))
-                .collect::<Vec<_>>();
-            let mut positions = vec![Rect::default(); sizes.len()];
-            layout_flex(
-                (
-                    (bounds.width - 2. * *padding).max(0.),
-                    (bounds.height - 2. * *padding).max(0.),
-                ),
-                &sizes,
-                *gap,
-                *row,
-                &mut positions,
-            )?;
-            for (child, mut pos) in children.iter_mut().filter(|c| !c.hidden()).zip(positions) {
-                pos.x += bounds.x + *padding;
-                pos.y += bounds.y + *padding;
-                child.place(pos)?;
-            }
-        }
-        Ok(())
-    }
-
     fn connect(&self, request: &Rc<dyn Fn()>) {
         if let Some(dynamic) = &self.dynamic {
             dynamic.wake.replace(Some(request.clone()));
@@ -309,6 +270,20 @@ impl Element {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        if self.hidden() {
+            return;
+        }
+        if self.scroll.clips() || matches!(self.content, Content::Label { .. }) {
+            canvas.clipped(self.bounds, self.radius, |canvas| {
+                self.paint_content(canvas);
+                self.paint_bars(canvas)
+            });
+        } else {
+            self.paint_content(canvas)
+        }
+    }
+
+    fn paint_content(&self, canvas: &mut Canvas) {
         if let Some(background) = self.background {
             canvas.rounded_rect(self.bounds, self.radius, background);
         }
@@ -334,6 +309,12 @@ impl Element {
     }
 
     fn dispatch(&mut self, event: PointerEvent) -> bool {
+        let event = match event {
+            PointerEvent::Move(x, y) if self.scroll.clips() && !self.bounds.contains((x, y)) => {
+                PointerEvent::Leave
+            }
+            _ => event,
+        };
         if let Some(button) = &mut self.button {
             let before = button.color(self.bounds);
             if button.state.update(event, self.bounds) {
@@ -355,9 +336,11 @@ impl Element {
 
 /// Native application backed by a retained element tree.
 pub struct Ui {
+    drag: Option<scroll::Drag>,
     pointer_position: Option<(f32, f32)>,
     request: Option<Rc<dyn Fn()>>,
     viewport: (f32, f32),
+    fonts: fused_renderer::Typesetter,
     root: Element,
     background: u32,
 }
@@ -366,10 +349,12 @@ impl Ui {
     pub fn new(root: Element, background: u32) -> Self {
         Self {
             pointer_position: None,
+            drag: None,
             root,
             background,
             request: None,
             viewport: (0., 0.),
+            fonts: Default::default(),
         }
     }
     pub fn root(&self) -> &Element {
@@ -378,6 +363,9 @@ impl Ui {
 }
 
 impl Application for Ui {
+    fn scroll(&mut self, dx: f32, dy: f32) -> bool {
+        self.scroll_by(dx, dy)
+    }
     fn on_redraw_ready(&mut self, request: Rc<dyn Fn()>) {
         self.root.connect(&request);
         self.request = Some(request);
@@ -391,7 +379,7 @@ impl Application for Ui {
         self.place()
     }
     fn prepare(&mut self) -> Result<(), WindowError> {
-        if self.root.reconcile()? {
+        if self.root.reconcile()? || self.root.needs_measure() {
             self.place()?
         }
         Ok(())
@@ -408,6 +396,9 @@ impl Application for Ui {
             PointerEvent::Leave | PointerEvent::Cancel => self.pointer_position = None,
             _ => {}
         }
+        if self.drag_scrollbar(event) {
+            return true;
+        }
         self.root.dispatch(event)
     }
 }
@@ -418,10 +409,7 @@ impl Ui {
         if let Some(request) = &self.request {
             self.root.connect(request)
         }
-        let mut bounds = self.root.bounds;
-        bounds.x = (width - bounds.width) * 0.5;
-        bounds.y = (height - bounds.height) * 0.5;
-        self.root.place(bounds)?;
+        self.root.layout_tree((width, height), &mut self.fonts)?;
         if let Some((x, y)) = self.pointer_position {
             self.root.dispatch(PointerEvent::Move(x, y));
         }

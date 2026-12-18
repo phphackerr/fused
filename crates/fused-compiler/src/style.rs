@@ -1,4 +1,5 @@
 use crate::{Error, Result, parser::Node};
+use fused_style::{Length, Overflow};
 use lightningcss::{
     rules::CssRule,
     stylesheet::{PrinterOptions, StyleSheet},
@@ -8,8 +9,10 @@ use lightningcss::{
 
 #[derive(Default, Clone, Copy)]
 pub struct Style {
-    pub width: Option<f32>,
-    pub height: Option<f32>,
+    pub width: Option<Length>,
+    pub height: Option<Length>,
+    pub overflow_x: Option<Overflow>,
+    pub overflow_y: Option<Overflow>,
     pub font: Option<f32>,
     pub gap: Option<f32>,
     pub row: Option<bool>,
@@ -46,14 +49,37 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
                 .filter(|x| x.is_finite() && *x >= 0.)
         }
     };
+    let dimension = || {
+        if v == "auto" {
+            return Some(Length::Auto);
+        }
+        if let Some(p) = v.strip_suffix('%') {
+            let n = p.parse::<f32>().ok()?;
+            return (n.is_finite() && n >= 0.).then_some(Length::Percent(n));
+        }
+        px().map(Length::Px)
+    };
+    let overflow = || match v {
+        "scroll" => Some(Overflow::Scroll),
+        "auto" => Some(Overflow::Auto),
+        "hidden" => Some(Overflow::Hidden),
+        "visible" => Some(Overflow::Visible),
+        _ => None,
+    };
     match (name, state) {
         ("background" | "background-color", "hover") => style.hover = Some(color(v)?),
         ("background" | "background-color", "active") => style.active = Some(color(v)?),
         ("background" | "background-color", "") => style.background = Some(color(v)?),
         ("color", "") => style.color = Some(color(v)?),
         ("font-size", "") => style.font = Some(px()?),
-        ("width", "") => style.width = Some(px()?),
-        ("height", "") => style.height = Some(px()?),
+        ("width", "") => style.width = Some(dimension()?),
+        ("height", "") => style.height = Some(dimension()?),
+        ("overflow", "") => {
+            style.overflow_x = Some(overflow()?);
+            style.overflow_y = style.overflow_x;
+        }
+        ("overflow-x", "") => style.overflow_x = Some(overflow()?),
+        ("overflow-y", "") => style.overflow_y = Some(overflow()?),
         ("gap", "") => style.gap = Some(px()?),
         ("border-radius", "") => style.radius = Some(px()?),
         ("display", "") if v == "flex" => {}
@@ -141,6 +167,8 @@ impl Rules {
                 style = Style {
                     width: properties.width.or(style.width),
                     height: properties.height.or(style.height),
+                    overflow_x: properties.overflow_x.or(style.overflow_x),
+                    overflow_y: properties.overflow_y.or(style.overflow_y),
                     font: properties.font.or(style.font),
                     gap: properties.gap.or(style.gap),
                     row: properties.row.or(style.row),
