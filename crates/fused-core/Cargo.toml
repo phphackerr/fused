@@ -4,3 +4,4 @@ version.workspace = true
 edition.workspace = true
 repository.workspace = true
 description = "Fused runtime for DOM management, event handling, and rendering."
+license.workspace = true
