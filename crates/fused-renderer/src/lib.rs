@@ -1,1 +1,87 @@
-//! Drawing commands, text rendering, clipping, and GPU backends.
+//! Native drawing primitives in logical pixels.
+mod gpu;
+mod text;
+
+pub use gpu::{RenderError, Renderer};
+pub use text::Text;
+use vello::{
+    Scene,
+    kurbo::{Affine, RoundedRect},
+    peniko::{Color, Fill},
+};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    pub fn contains(self, (x, y): (f32, f32)) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+}
+
+/// Colors are packed as 0xRRGGBB.
+fn rgb(value: u32) -> Color {
+    let [_, r, g, b] = value.to_be_bytes();
+    Color::from_rgb8(r, g, b)
+}
+
+pub struct Canvas {
+    scene: Scene,
+    transform: Affine,
+    text: text::Typesetter,
+    background: Color,
+}
+
+impl Canvas {
+    pub fn begin(&mut self, scale: f64, background: u32) {
+        self.scene.reset();
+        self.transform = Affine::scale(scale);
+        self.background = rgb(background);
+    }
+
+    pub fn rounded_rect(&mut self, bounds: Rect, radius: f32, color: u32) {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = bounds;
+        let shape = RoundedRect::new(
+            x.into(),
+            y.into(),
+            (x + width).into(),
+            (y + height).into(),
+            radius as f64,
+        );
+        self.scene
+            .fill(Fill::NonZero, self.transform, rgb(color), None, &shape);
+    }
+
+    pub fn shape(&mut self, value: &str, size: f32) -> Text {
+        self.text.shape(value, size)
+    }
+
+    pub fn draw_text(&mut self, text: &Text, x: f32, y: f32, color: u32) {
+        text.draw(
+            &mut self.scene,
+            self.transform * Affine::translate((x.into(), y.into())),
+            rgb(color),
+        );
+    }
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self {
+            scene: Scene::new(),
+            transform: Affine::IDENTITY,
+            text: Default::default(),
+            background: rgb(0),
+        }
+    }
+}

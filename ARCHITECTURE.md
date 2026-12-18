@@ -2,7 +2,13 @@
 
 Fused is a native GUI framework for Rust. Developers describe interfaces in single-file `.fused` components, write application logic in Rust, and style elements with CSS. The application opens a native window and draws its own UI without a WebView, Chromium, JavaScript, or a separate frontend server.
 
-**Project status.** The workspace defines twelve crates under `MIT OR Apache-2.0`. The package boundaries and dependency graph are in place. The framework APIs, component syntax, and developer commands below describe the intended implementation.
+**Project status.** The workspace defines twelve crates under `MIT OR Apache-2.0`. The native Rust example implements the first rendering milestone. The component syntax, reactive API, and developer commands below are design targets. Published 0.0.1 packages are placeholders.
+
+## Running the native example
+
+From a local checkout, run `cargo run -p fused --example native`. The [counter](crates/fused/examples/native.rs) uses the public Rust facade. It requires a desktop session and a GPU adapter compatible with Vello. On first launch the counter shows zero. Clicking the button increments it, releasing outside cancels a click, and resizing keeps the controls centered.
+
+The application receives logical coordinates. The window layer converts physical pointer positions to logical pixels and the renderer applies the display scale once. Layout runs on resize. Pointer input requests redraws when a visual state changes. The example owns the count directly until the reactive runtime is available.
 
 ## Design principles
 
