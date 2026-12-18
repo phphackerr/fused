@@ -147,3 +147,8 @@ fn load() {
 fn load_nested() {
     check("load_nested", "[1, 2] 2 \" n \" (1, \"t\") None");
 }
+
+#[test]
+fn chain() {
+    check("chain", "[1, 2, 5] 4 \" n \" (1, \"t\") None");
+}

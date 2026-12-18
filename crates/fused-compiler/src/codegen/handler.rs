@@ -3,7 +3,7 @@ use super::Bindings;
 use crate::{Error, Result};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use syn::{
     Arm, Block, Expr, ExprClosure, ExprForLoop, ExprIf, ExprWhile, FieldValue, Macro, Pat, Stmt,
     Token, parse::Parser, punctuated::Punctuated, spanned::Spanned, visit_mut::VisitMut,
@@ -241,7 +241,7 @@ struct Early(Vec<(Ident, Expr)>);
 impl Early {
     fn bind(&mut self, expr: &mut Expr) {
         if !matches!(expr, Expr::Lit(_)) {
-            let name = format_ident!("__fused_arg_{}", self.0.len());
+            let name = format_ident!("__fused_arg_{}", self.0.len(), span = expr.span());
             let value = std::mem::replace(expr, syn::parse_quote!(#name));
             self.0.push((name, value));
         }
@@ -260,28 +260,32 @@ impl Early {
 /// Locals shadow state names for the rest of their block.
 pub(super) struct Handler<'a> {
     bindings: &'a Bindings,
-    base: usize,
     used: BTreeSet<Ident>,
+    calls: BTreeMap<String, usize>,
     shadowed: BTreeSet<String>,
     error: Option<Error>,
 }
 
 impl<'a> Handler<'a> {
-    pub fn new(bindings: &'a Bindings, base: usize) -> Self {
+    pub fn new(bindings: &'a Bindings) -> Self {
         Self {
             bindings,
-            base,
             used: BTreeSet::new(),
+            calls: BTreeMap::new(),
             shadowed: BTreeSet::new(),
             error: None,
         }
     }
 
-    /// Clones of the captured signals and events.
-    pub fn finish(self) -> Result<TokenStream> {
+    pub fn shadow(&mut self, name: &Ident) {
+        self.shadowed.insert(name.to_string());
+    }
+
+    /// Clones of the captured signals and handlers, and the handlers called.
+    pub fn finish(self) -> Result<(TokenStream, BTreeMap<String, usize>)> {
         match self.error {
             Some(error) => Err(error),
-            None => Ok(captures(&self.used)),
+            None => Ok((captures(&self.used), self.calls)),
         }
     }
 
@@ -306,7 +310,7 @@ impl<'a> Handler<'a> {
     fn target(&mut self, expr: &Expr) -> Option<Ident> {
         let id = root(expr)?.clone();
         if self.field(&id) == Some(false) && self.error.is_none() {
-            let at = self.base + expr.span().byte_range().start.saturating_sub(1);
+            let at = expr.span().byte_range().start;
             self.error = Some(Error::at(at, format!("cannot assign to read-only `{id}`")));
         }
         self.state(expr)
@@ -339,14 +343,16 @@ impl<'a> Handler<'a> {
 
     fn assign(&mut self, target: Ident, left: &mut Expr, right: &mut Expr) -> Expr {
         self.used.insert(target.clone());
+        // Type errors in the write belong to the assigned expression.
+        let rhs = Ident::new("__fused_rhs", right.span());
         self.visit_expr_mut(right);
         if matches!(left, Expr::Path(_)) {
-            return syn::parse_quote!(({ let __fused_rhs = #right; #target.set(__fused_rhs) }));
+            return syn::parse_quote!(({ let #rhs = #right; #target.set(#rhs) }));
         }
         let mut early = Early::default();
         self.place(left, &syn::parse_quote!((*__fused_slot)), Some(&mut early));
-        let write = early.wrap(quote!(#target.update(|__fused_slot| #left = __fused_rhs)));
-        syn::parse_quote!(({ let __fused_rhs = #right; #write }))
+        let write = early.wrap(quote!(#target.update(|__fused_slot| #left = #rhs)));
+        syn::parse_quote!(({ let #rhs = #right; #write }))
     }
 
     fn compound(
@@ -554,9 +560,12 @@ impl VisitMut for Handler<'_> {
                     if self.field(&id).is_some() {
                         self.used.insert(id.clone());
                         *expr = syn::parse_quote!(#id.get());
-                    } else if self.bindings.events.contains(&id)
+                    } else if self.bindings.handlers.contains_key(&id.to_string())
                         && !self.shadowed.contains(&id.to_string())
                     {
+                        self.calls
+                            .entry(id.to_string())
+                            .or_insert(id.span().byte_range().start);
                         self.used.insert(id);
                     }
                 }

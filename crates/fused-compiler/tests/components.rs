@@ -52,27 +52,53 @@ fn unsupported_inputs_are_diagnostics() {
 }
 
 #[test]
-fn generated_lines_map_to_the_original_component() {
-    let source = "<script>\nlet count=state(0);\nfn inc(){count+=1;}\n</script>\n<div><p>{count}</p><button onclick={inc}>Go</button></div>";
+fn generated_tokens_map_to_the_original_component() {
+    // Non-ASCII text before the code checks that offsets count bytes.
+    let source = "<script>\n/* счёт */ let count=state(0);\nfn inc(){count+=step();}\nfn step2(){inc();}\n</script>\n<div>{#if count > 1}<p>шаг {count}</p>{/if}<button onclick={step2}>Go</button></div>";
     let compiled = compile_source(source).unwrap();
     syn::parse_file(&compiled.rust).unwrap();
-    let lines = compiled.rust.lines().collect::<Vec<_>>();
+    let mut mapped = Vec::new();
     for entry in compiled.map.lines() {
-        let parts = entry
+        let n = entry
             .split_whitespace()
             .map(|n| n.parse::<usize>().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(parts.len(), 3);
-        let line = lines[parts[0] - 1];
-        if line.contains("bound_text") {
-            assert_eq!(&parts[1..], &[5, 10]);
-        }
-        if line.contains("Signal") {
-            assert_eq!(&parts[1..], &[2, 1]);
+        assert_eq!(n.len(), 4);
+        if n[2] != n[3] && compiled.rust[n[0]..].starts_with("__fused") {
+            assert!(source.is_char_boundary(n[2]) && source.is_char_boundary(n[3]));
+        } else if n[2] != n[3] {
+            assert_eq!(&compiled.rust[n[0]..n[1]], &source[n[2]..n[3]], "{entry}");
+            mapped.push(n[2]);
         }
     }
-    assert!(compiled.rust.contains("update"));
-    assert!(!compiled.map.is_empty());
+    // Handlers, conditions and text inside branches keep exact positions.
+    for code in ["step()", "inc();}", "> 1", "count}</p>", "step2}"] {
+        let at = source.find(code).unwrap();
+        assert!(mapped.contains(&at), "{code} is not mapped");
+    }
+}
+
+#[test]
+fn handlers_call_each_other_without_cycles() {
+    let compile = |script: &str| {
+        compile_source(&format!(
+            "<script>{script}</script><button onclick={{go}}>x</button>"
+        ))
+    };
+    // Declaration order does not matter; callees are generated first.
+    let code = compile("fn go() { save(1); } fn save(id: u32) {}")
+        .unwrap()
+        .rust;
+    assert!(code.find("let save").unwrap() < code.find("let go").unwrap());
+    let error = failure(
+        "<script>fn go() { save(); } fn save() { go(); }</script><button onclick={go}>x</button>",
+    );
+    assert!(
+        error.to_string().contains("`go` -> `save` -> `go`"),
+        "{error}"
+    );
+    let error = failure("<script>fn go(id: u32) {}</script><button onclick={go}>x</button>");
+    assert!(error.to_string().contains("takes an argument"), "{error}");
 }
 
 #[test]
@@ -167,8 +193,7 @@ fn init_runs_once_after_the_ui_is_built() {
     syn::parse_file(&compiled.rust).unwrap();
     let code = compiled.rust.replace(' ', "");
     assert!(code.contains("use::fused::prelude::*;"), "{code}");
-    // `init` and `bump` each contribute one handler closure.
-    assert_eq!(code.matches("move||").count(), 2, "{code}");
+    assert_eq!(code.matches("init()").count(), 1, "{code}");
     let ui = code.find("Ui::new").unwrap();
     let tail = code.rfind("__fused_ui").unwrap();
     assert!(ui < tail, "{code}");

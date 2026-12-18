@@ -11,4 +11,7 @@ name = "fused"
 path = "src/main.rs"
 
 [dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
 fused-compiler.workspace = true

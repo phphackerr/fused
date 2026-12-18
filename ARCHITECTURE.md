@@ -50,7 +50,7 @@ The current implementation accepts the following subset.
   - Inputs: `padding` and one `border` shared by all sides.
 - `:focus` accepts `outline-color` on inputs and buttons and a background on inputs. `:hover` and `:active` on anything other than a button are errors. A rule that matches no element and a corner radius without a background produce Cargo warnings.
 - A line break in template text, together with the indentation around it, becomes one space. Spacing within a line is preserved.
-- `fused.map` starts with the input path. Each subsequent row contains the generated line, input line, and input column, all one-based. This is a statement-level mapping. A single generated statement can contain several expressions. The compiler reports its own errors at source locations. Translating rustc JSON diagnostics through the map remains work for the CLI and LSP.
+- `fused.map` starts with the input path. Each subsequent row holds four byte offsets: the start and end of a range in `fused.rs`, then the start and end in the component. Every token copied from the component has a row. A generated statement also has a row with an empty component range, which places code that the compiler wrote itself. The compiler reports its own errors at source locations, and the [CLI](#cli-and-hot-reload) translates rustc diagnostics through the map. The LSP does not use it yet.
 
 The following design sections also describe features beyond this subset. For external scripts, evaluate a generated bindings contract that lets rust-analyzer handle ordinary Rust modules directly. For devices without the required GPU support, evaluate a software renderer behind the drawing API. Neither extension is implemented yet.
 
@@ -105,6 +105,8 @@ The compiler rewrites each mention of state in a handler body.
 - Standard mutating methods such as `push`, `pop`, and `insert` run inside `update`. Other methods go through `Signal::guard`. A guard reads a snapshot, so a handler can write to a collection while it iterates over it. The first mutable call copies the value. If the same state is also written before that call finishes, the handler panics instead of losing a write. Split such an expression into two statements.
 - A local variable with the same name shadows state until its block ends.
 - State works inside `format!`, `println!`, `assert!`, `vec!`, `matches!`, and related standard macros, including inline `{name}` captures. Other macros receive the `Signal` itself.
+
+A handler can call any other handler of the component by name, in any order of declaration: `fn remove(id: u32) { items.retain(|item| item.0 != id); save(); }`. Handlers that call each other in a cycle, including recursion, are an error. Use a loop or a Rust function instead. A button or `onsubmit` needs a handler without parameters.
 
 `fn init()` runs once when the component is built. `spawn(work)` runs a closure on a new thread. `then` runs a callback on the UI thread with `Ok(value)`, or `Err(message)` if the work panicked. The callback runs inside `batch` and can write to state or start more work. Pass plain values such as `path.get()` to the thread, because signals cannot leave the UI thread.
 
@@ -461,17 +463,17 @@ All twelve crates live under `crates/`. The root [Cargo.toml](Cargo.toml) owns s
 | [`fused-macros`](crates/fused-macros/) | Procedural macros for compiling Fused components. | `fused-compiler` |
 | [`fused-router`](crates/fused-router/) | Navigation, route matching, and reactive route state. | `fused-reactive` |
 | [`fused-ui`](crates/fused-ui/) | Reusable widgets built on the public Fused API. | `fused` |
-| [`fused-cli`](crates/fused-cli/) | Project creation, development, and build commands for Fused. | `fused-compiler` |
+| [`fused-cli`](crates/fused-cli/) | Project creation, development, and build commands for Fused. | None |
 | [`fused-lsp`](crates/fused-lsp/) | Language server for .fused components. | `fused-compiler` |
 | [`fused-devtools`](crates/fused-devtools/) | Runtime inspection and debugging tools for Fused applications. | `fused-core` |
 
 ### Dependency boundaries
 
 - **Runtime.** Applications depend on `fused`. The facade exposes the supported application API. The core coordinates the tree, input, and layout and translates computed styles into renderer commands. The renderer has no knowledge of the component tree. Keep GPU types behind the renderer boundary.
-- **Build tools.** The compiler generates references to the facade without linking the runtime. The procedural macro, CLI, and language server reuse the compiler. They stay outside the default application dependency graph.
+- **Build tools.** The compiler generates references to the facade without linking the runtime. The procedural macro and language server reuse the compiler. The CLI drives Cargo and reads the source maps. They stay outside the default application dependency graph.
 - **Shared styles.** The compiler and core share style types. When CSS parsing is implemented, gate parser dependencies behind a feature enabled by the compiler so release applications can use computed styles independently.
 - **Extensions.** Widgets consume the same facade as applications. Routing depends only on reactive state. DevTools can inspect core data through an explicit inspection API. Core must remain independent of these extensions.
-- **Delivery.** The CLI package targets the `fused` executable, and the language server targets `fused-lsp`. Both currently report that they are unavailable and exit with failure. Version `0.0.1` packages are early placeholders without usable framework APIs. Before releasing dependent crates, review their public APIs, package contents, and dependency versions, then publish dependencies first.
+- **Delivery.** The CLI package targets the `fused` executable, and the language server targets `fused-lsp`. The language server currently reports that it is unavailable and exits with failure. Version `0.0.1` packages are early placeholders without usable framework APIs. Before releasing dependent crates, review their public APIs, package contents, and dependency versions, then publish dependencies first.
 
 ### Engineering standards
 
@@ -501,17 +503,28 @@ error[F0021]: incompatible property type
    = help: use disabled={true}
 ```
 
-The parser and analyzer can report errors directly using stored source ranges. Diagnostics from `rustc` require mapping generated Rust back to the original expressions. We should test that mapping with the first component.
+The parser and analyzer can report errors directly using stored source ranges. The CLI maps diagnostics from `rustc` back to the original expressions. Error codes of its own, such as `F0021`, are still a design target.
 
 ### CLI and hot reload
 
 ```sh
-cargo install fused-cli
+cargo install --git https://github.com/phphackerr/fused fused-cli
 fused new my-app
 cd my-app
 fused dev
 fused build --release
 ```
+
+Cargo builds the `fused` executable and places it in its `bin` directory, which rustup adds to `PATH`. In a checkout, use `cargo install --path crates/fused-cli --locked`.
+
+- `fused new` runs `cargo new` and adds a component, a build script, and the dependencies. They come from GitHub until usable crates are published. `--path <checkout>` uses a local copy.
+- `fused dev` builds the application and opens its window. It polls the sources of local packages and the other inputs reported by Cargo, such as included files. After a change it builds again and restarts the application, so state held in memory is lost. The old window stays open while the build runs and if it fails. Closing the window after a successful build ends the command. The application runs from a copy named `<name>.dev`, because Windows locks a running executable.
+- In a workspace with several applications, choose one with `-p`. Arguments after `--` go to the application.
+- `fused build` builds once and prints the path of the executable.
+
+Both build commands show errors and warnings from rustc and from the Fused compiler at their position in the `.fused` file. Messages about ordinary Rust files are unchanged.
+
+Updating a running application without a restart is the next step. The target behavior is as follows.
 
 | Change | Expected behavior in development |
 | --- | --- |

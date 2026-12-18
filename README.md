@@ -17,6 +17,19 @@ Use a recent stable Rust toolchain with Cargo and a desktop session with a wgpu 
 | `cargo run -p fused-slot` | Hide and reopen a panel containing parent-supplied content. |
 | `cargo run -p fused --example native` | Compare the counter with its plain Rust implementation. |
 
+## Create a project
+
+```sh
+cargo install --git https://github.com/phphackerr/fused fused-cli
+fused new my-app
+cd my-app
+fused dev
+```
+
+Cargo installs the `fused` command into its `bin` directory, which rustup normally adds to `PATH`. From a local checkout, run `cargo install --path crates/fused-cli --locked` and pass the checkout to `fused new my-app --path <checkout>`.
+
+`fused dev` opens the window, then rebuilds and restarts it whenever a file changes. Errors point to the line in the `.fused` file. The first build takes a few minutes. Use `fused build --release` for the final executable.
+
 ## Write a component
 
 ```svelte

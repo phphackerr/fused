@@ -1,5 +1,5 @@
 use crate::{
-    Error, Output, Result, location,
+    Error, Output, Result,
     parser::{Component, Node, Part},
     style::{Rules, Style},
 };
@@ -7,11 +7,12 @@ use fused_style::{Distribution, Leading, Length, Overflow, Placement, TextAlign,
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
 use syn::{Expr, Item, Pat, Stmt, spanned::Spanned, visit_mut::VisitMut};
 mod component;
 mod handler;
+mod printer;
 use handler::Handler;
+use printer::Printer;
 
 fn length(length: Length) -> TokenStream {
     match length {
@@ -107,10 +108,10 @@ fn join_lines(text: &str) -> String {
 #[derive(Default, Clone)]
 struct Bindings {
     inputs: Vec<TokenStream>,
-    events: Vec<Ident>,
     // true denotes writable state; derived values are read-only.
     fields: BTreeMap<String, bool>,
-    handlers: BTreeMap<String, TokenStream>,
+    // Handlers and events; true when they take an argument.
+    handlers: BTreeMap<String, bool>,
 }
 
 struct Reads<'a> {
@@ -156,24 +157,111 @@ struct Generator<'a> {
     rules: Rules,
     bindings: Bindings,
     next: usize,
-    line: usize,
-    output: Output,
+    /// Statements of the function being generated, with source offsets.
+    statements: Vec<(usize, TokenStream)>,
+    warnings: Vec<Error>,
+}
+
+/// A handler body waiting for the handlers it calls.
+struct Function {
+    at: usize,
+    code: TokenStream,
+    /// Called handlers with the offset of the first call.
+    calls: BTreeMap<String, usize>,
 }
 
 impl Generator<'_> {
     fn emit(&mut self, at: usize, tokens: TokenStream) {
-        let (row, col) = location(self.source, at);
-        let code = tokens.to_string();
-        writeln!(self.output.map, "{} {row} {col}", self.line).unwrap();
-        self.line += 1 + code.matches('\n').count();
-        writeln!(self.output.rust, "{code}").unwrap();
+        self.statements.push((at, tokens));
+    }
+
+    /// Statements emitted since there were `start` of them.
+    fn take_since(&mut self, start: usize) -> TokenStream {
+        self.statements
+            .drain(start..)
+            .map(|(_, tokens)| tokens)
+            .collect()
+    }
+
+    /// Offset of a slice of the source.
+    fn offset(&self, text: &str) -> usize {
+        let offset = (text.as_ptr() as usize).wrapping_sub(self.source.as_ptr() as usize);
+        if offset > self.source.len() {
+            0
+        } else {
+            offset
+        }
+    }
+
+    /// Parse a slice of the source so that spans hold source offsets.
+    fn parse<T: syn::parse::Parse>(&self, text: &str) -> Result<T> {
+        parse_at(self.offset(text), "", text)
+    }
+
+    /// A closure that calls the handler or event named by an attribute.
+    fn action(&self, name: &str) -> Result<Option<TokenStream>> {
+        let Some(argument) = self.bindings.handlers.get(name) else {
+            return Ok(None);
+        };
+        let id: Ident = self.parse(name)?;
+        Ok(Some(if *argument {
+            quote!({ let #id = #id.clone(); move |__fused_value| #id(__fused_value) })
+        } else {
+            quote!({ let #id = #id.clone(); move || #id() })
+        }))
+    }
+
+    /// Like `action`, for attributes that call the handler without a value.
+    fn plain_action(&self, at: usize, name: &str, missing: &str) -> Result<TokenStream> {
+        if self.bindings.handlers.get(name) == Some(&true) {
+            return Err(Error::at(
+                at,
+                format!("`{name}` takes an argument, but this element does not pass one"),
+            ));
+        }
+        self.action(name)?.ok_or_else(|| Error::at(at, missing))
+    }
+
+    /// Emit handlers so that each one follows the handlers it calls.
+    fn functions(&mut self, mut functions: BTreeMap<String, Function>) -> Result<()> {
+        fn visit(
+            g: &mut Generator,
+            functions: &mut BTreeMap<String, Function>,
+            path: &mut Vec<String>,
+            name: &str,
+            at: usize,
+        ) -> Result<()> {
+            if let Some(start) = path.iter().position(|caller| caller == name) {
+                let cycle = path[start..].join("` -> `");
+                return Err(Error::at(
+                    at,
+                    format!("handlers cannot call each other in a cycle: `{cycle}` -> `{name}`"),
+                ));
+            }
+            let Some(function) = functions.get(name) else {
+                return Ok(());
+            };
+            path.push(name.to_owned());
+            for (call, at) in function.calls.clone() {
+                visit(g, functions, path, &call, at)?;
+            }
+            path.pop();
+            let function = functions.remove(name).expect("visited once");
+            g.emit(function.at, function.code);
+            Ok(())
+        }
+        while let Some(name) = functions.keys().next().cloned() {
+            visit(self, &mut functions, &mut Vec::new(), &name, 0)?;
+        }
+        Ok(())
     }
 
     fn script(&mut self, script: &str) -> Result<()> {
-        let base = script.as_ptr() as usize - self.source.as_ptr() as usize;
-        let pos = |span: proc_macro2::Span| base + span.byte_range().start.saturating_sub(1);
-        let block = syn::parse_str::<syn::Block>(&format!("{{{script}\n}}"))
-            .map_err(|e| Error::at(pos(e.span()), e.to_string()))?;
+        if script.trim().is_empty() {
+            return Ok(());
+        }
+        let block: syn::Block = parse_at(self.offset(script) - 1, "{", &format!("{script}\n}}"))?;
+        let pos = |span: proc_macro2::Span| span.byte_range().start;
         let mut functions = vec![];
         for stmt in block.stmts {
             let at = pos(stmt.span());
@@ -237,7 +325,8 @@ impl Generator<'_> {
                 _ => return Err(invalid()),
             }
         }
-        for mut f in functions {
+        // Register every name first: handlers can call ones declared later.
+        for f in &functions {
             let at = pos(f.span());
             let name = f.sig.ident.to_string();
             if name == "init" && !f.sig.inputs.is_empty() {
@@ -246,15 +335,25 @@ impl Generator<'_> {
             if f.sig.inputs.len() > 1
                 || f.sig.asyncness.is_some()
                 || !matches!(f.sig.output, syn::ReturnType::Default)
-                || self.bindings.handlers.contains_key(&name)
                 || self.bindings.fields.contains_key(&name)
+                || name.starts_with("__fused")
+                || self
+                    .bindings
+                    .handlers
+                    .insert(name, !f.sig.inputs.is_empty())
+                    .is_some()
             {
                 return Err(Error::at(
                     at,
                     "expected a synchronous handler with zero or one argument",
                 ));
             }
+        }
+        let mut bodies = BTreeMap::new();
+        for mut f in functions {
+            let at = pos(f.span());
             let args = &f.sig.inputs;
+            let mut handler = Handler::new(&self.bindings);
             if let Some(arg) = args.first() {
                 let syn::FnArg::Typed(arg) = arg else {
                     return Err(Error::at(at, "expected a typed handler parameter"));
@@ -262,27 +361,25 @@ impl Generator<'_> {
                 let Pat::Ident(param) = arg.pat.as_ref() else {
                     return Err(Error::at(at, "expected a named handler parameter"));
                 };
-                if self.bindings.fields.contains_key(&param.ident.to_string())
-                    || self.bindings.events.contains(&param.ident)
-                {
+                if self.bindings.fields.contains_key(&param.ident.to_string()) {
                     return Err(Error::at(
                         at,
                         "handler parameter shadows a component binding",
                     ));
                 }
+                handler.shadow(&param.ident);
             }
-            let mut handler = Handler::new(&self.bindings, base);
             for stmt in &mut f.block.stmts {
                 handler.visit_stmt_mut(stmt);
             }
-            let captures = handler.finish()?;
-            let block = &f.block;
-            self.bindings.handlers.insert(
-                name,
-                quote!({#captures move|#args|::fused::prelude::batch(||#block)}),
-            );
+            let (captures, calls) = handler.finish()?;
+            let (id, block) = (&f.sig.ident, &f.block);
+            let code = quote!(let #id = ::std::rc::Rc::new({
+                #captures move |#args| ::fused::prelude::batch(|| #block)
+            }););
+            bodies.insert(id.to_string(), Function { at, code, calls });
         }
-        Ok(())
+        self.functions(bodies)
     }
 
     fn node(&mut self, node: &Node, parent: Style) -> Result<Ident> {
@@ -356,7 +453,7 @@ impl Generator<'_> {
             && style.overflow_y.is_none()
             && style.radius.is_some_and(|radius| radius > 0.)
         {
-            self.output.warnings.push(Error::at(
+            self.warnings.push(Error::at(
                 node.offset,
                 format!(
                     "border-radius on <{}> has no effect without a background",
@@ -446,9 +543,8 @@ impl Generator<'_> {
                         format_pattern.push_str(&text.replace('{', "{{").replace('}', "}}"));
                     }
                     Part::Expr(raw) => {
-                        at = raw.as_ptr() as usize - self.source.as_ptr() as usize;
-                        let mut expr = syn::parse_str::<Expr>(raw)
-                            .map_err(|e| Error::at(at, e.to_string()))?;
+                        at = self.offset(raw);
+                        let mut expr: Expr = self.parse(raw)?;
                         reads.visit_expr_mut(&mut expr);
                         expressions.push(expr);
                         pattern.push_str("{}");
@@ -462,16 +558,11 @@ impl Generator<'_> {
                 if !expressions.is_empty() {
                     return Err(Error::at(at, "button labels must be static"));
                 }
-                let action = self
-                    .bindings
-                    .handlers
-                    .get(node.click.unwrap_or(""))
-                    .ok_or_else(|| {
-                        Error::at(
-                            at,
-                            "button needs onclick={handler} with a declared function",
-                        )
-                    })?;
+                let action = self.plain_action(
+                    at,
+                    node.click.unwrap_or_default(),
+                    "button needs onclick={handler} with a declared function",
+                )?;
                 let outline = style.outline.map(|color| quote!(.outline(#color)));
                 let normal = style.background.unwrap_or(0xe4492b);
                 let hover = style.hover.unwrap_or(normal);
@@ -590,6 +681,16 @@ impl Generator<'_> {
     }
 }
 
+/// Parse text that starts at `offset` in the source. Padding makes every span
+/// hold a source offset, which the printer turns into a source map.
+fn parse_at<T: syn::parse::Parse>(offset: usize, open: &str, text: &str) -> Result<T> {
+    syn::parse_str(&format!("{:offset$}{open}{text}", "")).map_err(|error| {
+        // Errors at the end of the input have no position of their own.
+        let at = error.span().byte_range().start;
+        Error::at(at.max(offset), error.to_string())
+    })
+}
+
 pub fn generate(source: &str, c: Component) -> Result<Output> {
     generate_named(source, c, None)
 }
@@ -608,59 +709,72 @@ pub(crate) fn generate_named(source: &str, c: Component, name: Option<&str>) -> 
         rules,
         bindings: Bindings::default(),
         next: 0,
-        // The generated header spans two lines in both entry and component
-        // output (components keep the `use` line inside `build`).
-        line: 3,
-        // Rewritten handlers trip style lints that their author cannot fix.
-        output: Output {
-            rust: "#[allow(clippy::complexity, clippy::style)] pub fn app() -> ::fused::prelude::Ui {\n#[allow(unused_imports)] use ::fused::prelude::*;\n".into(),
-            map: String::new(),
-            warnings: Vec::new(),
-        },
+        statements: Vec::new(),
+        warnings: Vec::new(),
     };
     g.script(c.script)?;
-    if let Some(name) = name {
+    let init = g.bindings.handlers.contains_key("init");
+    // Generated code trips style lints that the author cannot fix.
+    const ALLOW: &str = "#[allow(unused_braces, unused_parens, clippy::complexity, clippy::style)]";
+    let (header, footer) = if let Some(name) = name {
         let props = format_ident!("__Fused{}", name);
-        let fields = &g.bindings.inputs;
-        let slot = if c.root.has_slot() {
-            quote!(__fused_slot: ::std::rc::Rc<dyn Fn() -> ::fused::prelude::Element>)
+        let (slot, unpack) = if c.root.has_slot() {
+            (
+                quote!(__fused_slot: ::std::rc::Rc<dyn Fn() -> ::fused::prelude::Element>),
+                "let __fused_slot=self.__fused_slot;",
+            )
         } else {
-            quote!()
+            (quote!(), "")
         };
-        let unpack = if c.root.has_slot() {
-            "let __fused_slot=self.__fused_slot;"
-        } else {
-            ""
-        };
-        let header = quote!(struct #props{#(#fields,)* #slot});
-        let signature = format!(
-            "{header} #[allow(clippy::complexity, clippy::style)] impl {props} {{ fn build(self) -> ::fused::prelude::Element {{ {unpack}\n"
+        let fields = std::mem::take(&mut g.bindings.inputs);
+        let fields = quote!(struct #props{#(#fields,)* #slot});
+        let (_, at, root) = g.expression(&c.root, Style::default())?;
+        g.emit(
+            at,
+            if init {
+                quote!({ init(); #root })
+            } else {
+                root
+            },
         );
-        let end = g.output.rust.find('\n').unwrap() + 1;
-        g.output.rust.replace_range(..end, &signature);
-    } else if !g.bindings.inputs.is_empty() {
-        return Err(Error::at(0, "entry component cannot have props"));
-    }
-    if name.is_some() {
-        let init = g.bindings.handlers.get("init").cloned();
-        let (_, at, expr) = g.expression(&c.root, Style::default())?;
-        match init {
-            Some(handler) => g.emit(at, quote!({ (#handler)(); #expr })),
-            None => g.emit(at, expr),
+        (
+            format!(
+                "{fields} {ALLOW} impl {props} {{ fn build(self) -> ::fused::prelude::Element {{ {unpack}"
+            ),
+            "}}",
+        )
+    } else {
+        if !g.bindings.inputs.is_empty() {
+            return Err(Error::at(0, "entry component cannot have props"));
         }
-        g.output.rust.push_str("}}\n");
-        g.output.warnings.extend(g.rules.unmatched());
-        return Ok(g.output);
-    }
-    let root = g.node(&c.root, Style::default())?;
-    let init = g.bindings.handlers.get("init").cloned();
-    let ui = quote!(::fused::prelude::Ui::new(#root,#background));
-    let ui = match init {
-        Some(init) => quote!({ let __fused_ui = #ui; (#init)(); __fused_ui }),
-        None => ui,
+        let root = g.node(&c.root, Style::default())?;
+        let ui = quote!(::fused::prelude::Ui::new(#root,#background));
+        let ui = if init {
+            quote!({ let __fused_ui = #ui; init(); __fused_ui })
+        } else {
+            ui
+        };
+        g.emit(c.root.offset, ui);
+        (
+            format!("{ALLOW} pub fn app() -> ::fused::prelude::Ui {{"),
+            "}",
+        )
     };
-    g.emit(c.root.offset, ui);
-    g.output.rust.push_str("}\n");
-    g.output.warnings.extend(g.rules.unmatched());
-    Ok(g.output)
+    let mut printer = Printer {
+        source,
+        rust: format!("{header}\n#[allow(unused_imports)] use ::fused::prelude::*;\n"),
+        map: String::new(),
+    };
+    for (at, tokens) in g.statements {
+        printer.statement(at, tokens);
+    }
+    printer.rust.push_str(footer);
+    printer.rust.push('\n');
+    let mut warnings = g.warnings;
+    warnings.extend(g.rules.unmatched());
+    Ok(Output {
+        rust: printer.rust,
+        map: printer.map,
+        warnings,
+    })
 }

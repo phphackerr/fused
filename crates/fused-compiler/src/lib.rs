@@ -39,7 +39,9 @@ fn location(source: &str, offset: usize) -> (usize, usize) {
 
 pub struct Output {
     pub rust: String,
-    /// One line per generated statement: generated line, source line, source column.
+    /// One line per mapped token or statement, as byte ranges:
+    /// `generated_start generated_end source_start source_end`.
+    /// A statement's line comes before its tokens and has an empty source range.
     pub map: String,
     /// Styles that compile but have no visible effect.
     pub warnings: Vec<Error>,

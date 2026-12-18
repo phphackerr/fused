@@ -1,0 +1,20 @@
+<script>
+    let count = state(0_u32);
+
+    fn increment() {
+        count += 1;
+    }
+</script>
+
+<div>
+    <h1>{{name}}</h1>
+    <p>Clicks: {count}</p>
+    <button onclick={increment}>Increment</button>
+</div>
+
+<style>
+    div { width: 100%; height: 100%; gap: 16px; background: #f4f5f7; color: #1d2330; }
+    h1 { font-size: 28px; }
+    button { width: 140px; height: 40px; background: #3056d3; color: white; border-radius: 8px; }
+    button:hover { background: #4468de; }
+</style>

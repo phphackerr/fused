@@ -662,12 +662,13 @@ impl Rules {
             let CssRule::Style(rule) = rule else {
                 return Err(Error::at(base, "only style rules are supported"));
             };
-            let at = base
-                + css
-                    .split_inclusive('\n')
-                    .take(rule.loc.line as usize)
-                    .map(str::len)
-                    .sum::<usize>();
+            let line: usize = css
+                .split_inclusive('\n')
+                .take(rule.loc.line as usize)
+                .map(str::len)
+                .sum();
+            let text = &css[line..];
+            let at = base + line + text.len() - text.trim_start().len();
             let err = |e: lightningcss::error::PrinterError| Error::at(at, e.to_string());
             let selector = rule
                 .selectors

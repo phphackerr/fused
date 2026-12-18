@@ -25,4 +25,5 @@ winit = "0.30"
 lightningcss = { version = "1.0.0-alpha.72", default-features = false }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
+serde_json = "1"
 syn = { version = "3.0.10", features = ["full", "visit-mut"] }

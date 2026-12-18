@@ -21,11 +21,15 @@
         items.push((next, draft.trim().to_owned()));
         next += 1;
         draft = String::new();
-        crate::save(path, items);
+        save();
     }
 
     fn remove(id: u32) {
         items.retain(|item| item.0 != id);
+        save();
+    }
+
+    fn save() {
         crate::save(path, items);
     }
 </script>

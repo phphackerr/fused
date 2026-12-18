@@ -27,6 +27,11 @@
     fn borrowed_compound() { name += name.trim(); name += task.1.as_str(); }
     fn load() { spawn(|| 4_usize).then(move |r| { count = r.unwrap(); items.push(4); }); }
     fn load_nested() { spawn(|| 1_usize).then(move |a| { let a = a.unwrap(); spawn(move || a + 1).then(move |b| { count += b.unwrap(); }); }); }
+
+    // Handlers can call ones declared later and pass arguments.
+    fn chain() { bump(2); bump(count); finish(); }
+    fn finish() { let bump = 1; if count > bump { push_in_match(); } }
+    fn bump(by: usize) { count += by; }
 </script>
 
 <div>
@@ -48,6 +53,7 @@
     <button onclick={borrowed_compound}>borrowed_compound</button>
     <button onclick={load}>load</button>
     <button onclick={load_nested}>load_nested</button>
+    {#if count == 0}<button onclick={chain}>chain</button>{/if}
     <p>{format!("{items:?} {count} {name:?} {task:?} {chosen:?}")}</p>
     <p>{format!("started {}", started.len())}</p>
 </div>
