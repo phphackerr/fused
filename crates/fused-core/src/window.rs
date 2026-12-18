@@ -22,6 +22,8 @@ pub enum WindowError {
 }
 
 pub trait Application {
+    /// Connect reactive bindings to the current window without keeping it alive.
+    fn on_redraw_ready(&mut self, _request: std::rc::Rc<dyn Fn()>) {}
     fn layout(&mut self, viewport: (f32, f32)) -> Result<(), WindowError>;
     fn draw(&mut self, canvas: &mut Canvas);
     /// Return true when the visual state changed.
@@ -79,6 +81,12 @@ impl<A: Application> Host<A> {
         let size = window.inner_size();
         let renderer = Renderer::new(window.clone(), size.width, size.height)?;
         layout(&mut self.app, &window)?;
+        let weak = Arc::downgrade(&window);
+        self.app.on_redraw_ready(std::rc::Rc::new(move || {
+            if let Some(window) = weak.upgrade() {
+                window.request_redraw();
+            }
+        }));
         window.set_visible(true);
         self.active = Some((window, renderer));
         Ok(())

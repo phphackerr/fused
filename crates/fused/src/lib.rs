@@ -1,7 +1,8 @@
 //! Public facade for the Fused GUI framework.
 pub mod prelude {
     pub use fused_core::{
-        Application, ButtonState, Canvas, PointerEvent, Rect, Text, WindowError, centered_column,
-        run,
+        Application, ButtonState, ButtonStyle, Canvas, Element, NodeId, PointerEvent, Rect, Text,
+        Ui, WindowError, centered_column, run,
     };
+    pub use fused_reactive::{Memo, Signal, Subscription};
 }

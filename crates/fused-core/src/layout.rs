@@ -7,10 +7,21 @@ pub fn centered_column<const N: usize>(
     sizes: [(f32, f32); N],
     gap: f32,
 ) -> Result<[Rect; N], taffy::TaffyError> {
-    let mut tree = TaffyTree::<()>::with_capacity(N + 1);
+    let mut result = [Rect::default(); N];
+    layout_column(viewport, &sizes, gap, &mut result)?;
+    Ok(result)
+}
+
+pub(crate) fn layout_column(
+    viewport: (f32, f32),
+    sizes: &[(f32, f32)],
+    gap: f32,
+    result: &mut [Rect],
+) -> Result<(), taffy::TaffyError> {
+    let mut tree = TaffyTree::<()>::with_capacity(sizes.len() + 1);
     tree.disable_rounding();
-    let mut children = Vec::with_capacity(N);
-    for (w, h) in sizes {
+    let mut children = Vec::with_capacity(sizes.len());
+    for &(w, h) in sizes {
         children.push(tree.new_leaf(Style {
             size: Size {
                 width: length(w),
@@ -39,7 +50,6 @@ pub fn centered_column<const N: usize>(
         &children,
     )?;
     tree.compute_layout(root, Size::MAX_CONTENT)?;
-    let mut result = [Rect::default(); N];
     for (rect, id) in result.iter_mut().zip(children) {
         let l = tree.layout(id)?;
         *rect = Rect {
@@ -49,7 +59,7 @@ pub fn centered_column<const N: usize>(
             height: l.size.height,
         };
     }
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]

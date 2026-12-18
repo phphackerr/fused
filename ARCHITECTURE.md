@@ -2,13 +2,21 @@
 
 Fused is a native GUI framework for Rust. Developers describe interfaces in single-file `.fused` components, write application logic in Rust, and style elements with CSS. The application opens a native window and draws its own UI without a WebView, Chromium, JavaScript, or a separate frontend server.
 
-**Project status.** The workspace defines twelve crates under `MIT OR Apache-2.0`. The native Rust example implements the first rendering milestone. The component syntax, reactive API, and developer commands below are design targets. Published 0.0.1 packages are placeholders.
+**Project status.** The workspace defines twelve crates under `MIT OR Apache-2.0`. Native rendering and a retained Rust UI with reactive text bindings are available in the workspace. Component syntax and developer commands below are design targets. Published 0.0.1 packages are placeholders.
 
 ## Running the native example
 
 From a local checkout, run `cargo run -p fused --example native`. The [counter](crates/fused/examples/native.rs) uses the public Rust facade. It requires a desktop session and a GPU adapter compatible with Vello. On first launch the counter shows zero. Clicking the button increments it, releasing outside cancels a click, and resizing keeps the controls centered.
 
-The application receives logical coordinates. The window layer converts physical pointer positions to logical pixels and the renderer applies the display scale once. Layout runs on resize. Pointer input requests redraws when a visual state changes. The example owns the count directly until the reactive runtime is available.
+The application receives logical coordinates. The window layer converts physical pointer positions to logical pixels and the renderer applies the display scale once. Layout runs on resize. Pointer input requests redraws when a visual state changes.
+
+## Current Rust runtime
+
+The counter builds a nested tree of fixed-size elements once. Each element owns a stable `NodeId`. A button handler writes a `Signal<u64>`, and a lazy `Memo` computes twice its value. `Element::bound_text` keeps a subscription alive for the lifetime of its node. Each evaluation tracks the signals and memos it actually reads. Dropping a subtree disconnects its bindings.
+
+Updates run synchronously on the UI thread. The runtime invalidates dependent memos before delivering subscriptions. A changed string evicts only its own shaped text and requests a redraw. Unchanged labels reuse their cached glyph layout. The renderer still records and presents a full scene per frame. Automatic content sizing, dynamic list reconciliation, and partial GPU repainting are outside the current implementation.
+
+Run `cargo test --workspace --all-features --all-targets --locked` to include the counter interaction test.
 
 ## Design principles
 
