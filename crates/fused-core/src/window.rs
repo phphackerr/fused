@@ -35,6 +35,13 @@ pub enum Cursor {
 }
 
 pub trait Application {
+    /// Receive native keys for controls that need terminal-specific key encoding.
+    /// Return Some(redraw) to consume the event, or None for normal dispatch.
+    fn native_key(&mut self, _: &winit::event::KeyEvent, _: ModifiersState) -> Option<bool> {
+        None
+    }
+    /// Receive a thread-safe handle for waking the window from external I/O.
+    fn on_wake_ready(&mut self, _: Arc<dyn Fn() + Send + Sync>) {}
     /// Handle a key press. Return true when a redraw is needed.
     fn key(&mut self, _event: KeyEvent) -> bool {
         false
@@ -102,7 +109,11 @@ pub fn run(
         error: None,
     };
     let events = EventLoop::<()>::with_user_event().build()?;
-    crate::task::set_proxy(events.create_proxy());
+    let proxy = events.create_proxy();
+    crate::task::set_proxy(proxy.clone());
+    host.app.on_wake_ready(Arc::new(move || {
+        let _ = proxy.send_event(());
+    }));
     events.run_app(&mut host)?;
     host.error.map_or(Ok(()), Err)
 }
@@ -208,12 +219,16 @@ impl<A: Application> Host<A> {
                 is_synthetic: false,
                 ..
             } if event.state.is_pressed() => {
-                if let Some(event) = translate(&event, modifiers(self.modifiers)) {
-                    // Earlier input may have removed the focused element.
-                    self.app.prepare()?;
-                    if self.app.key(event) {
-                        window.request_redraw()
-                    }
+                self.app.prepare()?;
+                let redraw = self
+                    .app
+                    .native_key(&event, self.modifiers)
+                    .unwrap_or_else(|| {
+                        translate(&event, modifiers(self.modifiers))
+                            .is_some_and(|event| self.app.key(event))
+                    });
+                if redraw {
+                    window.request_redraw()
                 }
                 None
             }
@@ -291,9 +306,8 @@ impl<A: Application> ApplicationHandler for Host<A> {
         });
     }
     fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
-        if crate::task::drain()
-            && let Some((window, _)) = &self.active
-        {
+        crate::task::drain();
+        if let Some((window, _)) = &self.active {
             window.request_redraw();
         }
     }

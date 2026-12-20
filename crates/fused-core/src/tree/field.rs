@@ -54,6 +54,7 @@ pub(super) struct Field {
     /// Horizontal scroll of a single line. The element scrolls text areas.
     scroll: f32,
     history: History,
+    composition_start: Option<Snapshot>,
     pub submit: Option<Box<dyn FnMut()>>,
     request: Request,
     _watch: Subscription,
@@ -123,6 +124,7 @@ impl Field {
             multiline,
             scroll: 0.,
             history: History::default(),
+            composition_start: None,
             submit: None,
             request,
             _watch: watch,
@@ -144,6 +146,9 @@ impl Field {
         }
     }
     pub fn text(&self) -> String {
+        if let Some(start) = &self.composition_start {
+            return start.text.clone();
+        }
         match &self.synced {
             Some(_) => self.editor.text(),
             None => self.value.with(|value| self.clean(value)),
@@ -177,6 +182,7 @@ impl Field {
         let Some(value) = value else { return false };
         let text = self.clean(&value);
         self.editor.set_text(fonts, &text);
+        self.composition_start = None;
         self.synced = Some(value);
         // Old steps describe text that the application has replaced.
         self.history = History::default();
@@ -186,6 +192,26 @@ impl Field {
     /// The caller brings the caret into view afterwards.
     pub fn edit(&mut self, fonts: &mut Typesetter, edit: Edit) {
         self.sync(fonts);
+        match edit {
+            Edit::Compose("", _) | Edit::ClearCompose => {
+                if let Some(start) = self.composition_start.take() {
+                    self.editor.restore(fonts, &start.text, start.selection);
+                }
+                return;
+            }
+            Edit::Compose(text, cursor) => {
+                if self.composition_start.is_none() {
+                    self.composition_start = Some(self.snapshot());
+                    self.history.close();
+                }
+                let cursor = cursor.filter(|&(start, end)| {
+                    text.is_char_boundary(start) && text.is_char_boundary(end)
+                });
+                self.editor.edit(fonts, Edit::Compose(text, cursor));
+                return;
+            }
+            _ => {}
+        }
         let before = self.snapshot();
         let kind = match edit {
             Edit::Insert(text) => {
@@ -203,7 +229,6 @@ impl Field {
                     Kind::Single
                 }
             }
-            Edit::Compose(..) | Edit::ClearCompose => Kind::Compose,
             _ => {
                 self.history.close();
                 Kind::Single

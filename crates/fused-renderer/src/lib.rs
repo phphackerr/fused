@@ -43,6 +43,12 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    pub fn translated(&mut self, x: f32, y: f32, draw: impl FnOnce(&mut Self)) {
+        let transform = self.transform;
+        self.transform *= Affine::translate((f64::from(x), f64::from(y)));
+        draw(self);
+        self.transform = transform;
+    }
     pub fn begin(&mut self, scale: f64, background: u32) {
         self.scene.reset();
         self.transform = Affine::scale(scale);
@@ -97,6 +103,9 @@ impl Canvas {
         }
     }
 
+    pub fn shape_face(&mut self, value: &str, face: &TextFace) -> Text {
+        self.text.shape(value, face)
+    }
     pub fn shape(&mut self, value: &str, size: f32) -> Text {
         self.text.shape(value, &text::TextFace::new(size))
     }

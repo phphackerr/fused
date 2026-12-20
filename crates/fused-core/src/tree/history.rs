@@ -13,8 +13,6 @@ pub(super) enum Kind {
     Word,
     Space,
     Erase,
-    /// Uncommitted IME text, finished by the insertion that follows.
-    Compose,
     /// Stands alone: paste, cut, deleting a selection.
     Single,
 }
@@ -37,7 +35,6 @@ impl History {
         self.redo.clear();
         let replaces = before.selection.0 != before.selection.1;
         let joins = match (self.open, kind) {
-            (Some(Compose), _) => true,
             (Some(Word), Word | Space) | (Some(Space), Space) | (Some(Erase), Erase) => !replaces,
             _ => false,
         };

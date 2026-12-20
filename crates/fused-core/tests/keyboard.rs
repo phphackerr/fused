@@ -14,8 +14,9 @@ impl Clipboard for Memory {
     fn read(&mut self) -> Option<String> {
         self.0.borrow().clone()
     }
-    fn write(&mut self, text: String) {
+    fn write(&mut self, text: String) -> bool {
         self.0.replace(Some(text));
+        true
     }
 }
 
@@ -487,4 +488,62 @@ fn typing_in_a_tall_text_area_scrolls_the_page_to_the_caret() {
     let (page, caret) = (ui.root().bounds(), ui.ime_area().unwrap());
     assert!(ui.root().scroll_offset().1 > 0.);
     assert!(caret.y >= page.y && caret.y + caret.height <= page.y + page.height + 0.1);
+}
+
+#[test]
+fn failed_cut_preserves_text_and_selection() {
+    struct Unavailable;
+    impl Clipboard for Unavailable {
+        fn read(&mut self) -> Option<String> {
+            None
+        }
+        fn write(&mut self, _: String) -> bool {
+            false
+        }
+    }
+
+    let (ui, value) = editor("abc");
+    let mut ui = ui.with_clipboard(Unavailable);
+    press(&mut ui, letter("a"), CTRL);
+    assert!(!press(&mut ui, letter("x"), CTRL));
+    assert_eq!(value.get(), "abc");
+    type_text(&mut ui, "x");
+    assert_eq!(value.get(), "x");
+}
+
+#[test]
+fn cancelling_preedit_restores_text_and_selection() {
+    let (mut ui, value) = editor("abc");
+    press(&mut ui, letter("a"), CTRL);
+    ui.ime(ImeEvent::Compose("\u{306b}".into(), Some((3, 3))));
+    assert_eq!(value.get(), "abc");
+    ui.ime(ImeEvent::Compose(String::new(), None));
+    assert_eq!(value.get(), "abc");
+    type_text(&mut ui, "x");
+    assert_eq!(value.get(), "x");
+}
+
+#[test]
+fn ime_commit_notifies_once_and_can_be_undone() {
+    for clear_before_commit in [false, true] {
+        let (mut ui, value) = editor("abc");
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let sink = observed.clone();
+        let signal = value.clone();
+        let _subscription = fused_reactive::Subscription::new(move || {
+            sink.borrow_mut().push(signal.get());
+        });
+
+        press(&mut ui, letter("a"), CTRL);
+        ui.ime(ImeEvent::Compose("\u{306b}".into(), Some((3, 3))));
+        if clear_before_commit {
+            ui.ime(ImeEvent::Compose(String::new(), None));
+        }
+        ui.ime(ImeEvent::Commit("\u{65e5}\u{672c}".into()));
+        assert_eq!(*observed.borrow(), ["abc", "\u{65e5}\u{672c}"]);
+        assert!(press(&mut ui, letter("z"), CTRL));
+        assert_eq!(value.get(), "abc");
+        type_text(&mut ui, "x");
+        assert_eq!(value.get(), "x");
+    }
 }

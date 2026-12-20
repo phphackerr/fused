@@ -3,8 +3,8 @@ pub mod prelude {
     pub use fused_core::{
         Application, ButtonState, ButtonStyle, Canvas, CheckboxStyle, Clipboard, Cursor,
         DisabledStyle, Distribution, Element, ImeEvent, InputStyle, Key, KeyEvent, Leading, Length,
-        LineHeight, Modifiers, NodeId, ObjectFit, Overflow, Placement, PointerEvent, Rect, Task,
-        Text, TextAlign, Ui, WindowError, Wrap, centered_column, run, spawn,
+        LineHeight, Modifiers, NodeId, ObjectFit, Overflow, Placement, PointerEvent, Preedit, Rect,
+        Task, Text, TextAlign, Ui, WindowError, Wrap, centered_column, run, spawn,
     };
     pub use fused_reactive::{Guard, Memo, Signal, Subscription, batch};
 }

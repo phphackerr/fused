@@ -86,6 +86,7 @@ enum Content {
 
 /// An owned node. Dropping a subtree releases its listeners and text caches.
 pub struct Element {
+    widget: Option<RefCell<Box<dyn Application>>>,
     dynamic: Option<Box<dynamic::Dynamic>>,
     mount: Option<Box<dyn FnOnce() -> dynamic::Cleanup>>,
     cleanup: Option<dynamic::Cleanup>,
@@ -123,6 +124,7 @@ impl Element {
     fn new(content: Content, width: f32, height: f32) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
+            widget: None,
             id: NodeId(NEXT.fetch_add(1, Ordering::Relaxed)),
             dynamic: None,
             mount: None,
@@ -508,7 +510,30 @@ impl Element {
         Self::new(Content::Custom(Box::new(draw)), bounds.0, bounds.1)
     }
 
+    /// Embed a custom Fused application inside this element tree.
+    pub fn widget(app: impl Application + 'static, size: (f32, f32)) -> Self {
+        let mut element = Self::paint(size, |_, _| {});
+        element.widget = Some(RefCell::new(Box::new(app)));
+        element
+    }
+
+    fn visit_widgets(
+        &self,
+        action: &mut impl FnMut(&mut dyn Application, Rect) -> Result<(), WindowError>,
+    ) -> Result<(), WindowError> {
+        if let Some(widget) = &self.widget {
+            action(widget.borrow_mut().as_mut(), self.bounds)?;
+        }
+        for child in self.children() {
+            child.visit_widgets(action)?;
+        }
+        Ok(())
+    }
+
     fn connect(&self, request: &Rc<dyn Fn()>) {
+        if let Some(widget) = &self.widget {
+            widget.borrow_mut().on_redraw_ready(request.clone());
+        }
         if let Some(dynamic) = &self.dynamic {
             dynamic.wake.replace(Some(request.clone()));
         }
@@ -632,7 +657,17 @@ impl Element {
                 let radius = (self.radius - border).max(0.);
                 picture.draw(canvas, self.inside_borders(), radius)
             }
-            Content::Custom(paint) => paint(canvas, self.bounds),
+            Content::Custom(paint) => {
+                if let Some(widget) = &self.widget {
+                    canvas.clipped(self.bounds, self.radius, |canvas| {
+                        canvas.translated(self.bounds.x, self.bounds.y, |canvas| {
+                            widget.borrow_mut().draw(canvas)
+                        });
+                    });
+                } else {
+                    paint(canvas, self.bounds);
+                }
+            }
         }
     }
 
@@ -737,6 +772,7 @@ impl Element {
 
 /// Native application backed by a retained element tree.
 pub struct Ui {
+    widget_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     focus: Focus,
     clipboard: Box<dyn Clipboard>,
     drag: Option<scroll::Drag>,
@@ -751,6 +787,7 @@ pub struct Ui {
 impl Ui {
     pub fn new(root: Element, background: u32) -> Self {
         Self {
+            widget_wake: None,
             focus: Focus::default(),
             clipboard: Box::new(SystemClipboard::default()),
             pointer_position: None,
@@ -774,7 +811,32 @@ impl Ui {
 }
 
 impl Application for Ui {
+    fn on_wake_ready(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.widget_wake = Some(wake);
+    }
+    fn native_key(
+        &mut self,
+        event: &winit::event::KeyEvent,
+        mods: winit::keyboard::ModifiersState,
+    ) -> Option<bool> {
+        if mods.control_key()
+            && event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Tab)
+        {
+            return Some(self.step_focus(mods.shift_key()));
+        }
+        let node = self.root.find(self.focused()?)?;
+        node.widget.as_ref()?.borrow_mut().native_key(event, mods)
+    }
     fn scroll(&mut self, dx: f32, dy: f32) -> bool {
+        if let Some(node) = self.focused().and_then(|id| self.root.find(id))
+            && let Some(widget) = &node.widget
+            && self
+                .pointer_position
+                .is_some_and(|p| node.bounds.contains(p))
+            && widget.borrow_mut().scroll(dx, dy)
+        {
+            return true;
+        }
         self.scroll_by(dx, dy)
     }
     fn on_redraw_ready(&mut self, request: Rc<dyn Fn()>) {
@@ -797,7 +859,7 @@ impl Application for Ui {
         } else {
             self.root.sync_fields(&mut self.fonts)
         }
-        Ok(())
+        self.root.visit_widgets(&mut |widget, _| widget.prepare())
     }
     fn draw(&mut self, canvas: &mut Canvas) {
         self.root.draw(canvas, &self.paint_state())
@@ -806,16 +868,45 @@ impl Application for Ui {
         self.cursor_at_pointer()
     }
     fn key(&mut self, event: KeyEvent) -> bool {
+        if event.key != crate::Key::Tab
+            && let Some(widget) = self
+                .focused()
+                .and_then(|id| self.root.find(id))
+                .and_then(|node| node.widget.as_ref())
+        {
+            return widget.borrow_mut().key(event);
+        }
         self.press_key(event)
     }
     fn ime(&mut self, event: ImeEvent) -> bool {
+        if let Some(widget) = self
+            .focused()
+            .and_then(|id| self.root.find(id))
+            .and_then(|node| node.widget.as_ref())
+        {
+            return widget.borrow_mut().ime(event);
+        }
         self.compose(event)
     }
     fn ime_area(&self) -> Option<Rect> {
+        if let Some(node) = self.focused().and_then(|id| self.root.find(id))
+            && let Some(widget) = &node.widget
+        {
+            return widget.borrow().ime_area().map(|mut area| {
+                area.x += node.bounds.x;
+                area.y += node.bounds.y;
+                area
+            });
+        }
         self.caret_area()
     }
     fn window_focus(&mut self, focused: bool) -> bool {
-        self.activate(focused)
+        let changed = self
+            .focused()
+            .and_then(|id| self.root.find(id))
+            .and_then(|node| node.widget.as_ref())
+            .is_some_and(|widget| widget.borrow_mut().window_focus(focused));
+        self.activate(focused) || changed
     }
     fn next_frame(&self) -> Option<std::time::Instant> {
         self.next_blink()
@@ -830,7 +921,23 @@ impl Application for Ui {
             return true;
         }
         let focus = self.focus_pointer(event);
-        self.root.dispatch(event) || focus
+        let changed = self
+            .focused()
+            .and_then(|id| self.root.find(id))
+            .and_then(|node| {
+                let widget = node.widget.as_ref()?;
+                let mut widget = widget.borrow_mut();
+                if let Some((x, y)) = self.pointer_position {
+                    widget.pointer(PointerEvent::Move(x - node.bounds.x, y - node.bounds.y));
+                }
+                Some(if matches!(event, PointerEvent::Move(..)) {
+                    true
+                } else {
+                    widget.pointer(event)
+                })
+            })
+            .unwrap_or(false);
+        self.root.dispatch(event) || focus || changed
     }
 }
 
@@ -842,6 +949,12 @@ impl Ui {
         }
         self.root.sync_fields(&mut self.fonts);
         self.root.layout_tree((width, height), &mut self.fonts)?;
+        self.root.visit_widgets(&mut |widget, bounds| {
+            if let Some(wake) = &self.widget_wake {
+                widget.on_wake_ready(wake.clone());
+            }
+            widget.layout((bounds.width, bounds.height))
+        })?;
         self.forget_removed_focus();
         if let Some((x, y)) = self.pointer_position {
             self.root.dispatch(PointerEvent::Move(x, y));

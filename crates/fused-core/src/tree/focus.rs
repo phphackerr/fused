@@ -43,7 +43,7 @@ pub(super) struct Paint {
 
 impl Element {
     fn is_control(&self) -> bool {
-        self.button.is_some() || matches!(self.content, Content::Input(_))
+        self.widget.is_some() || self.button.is_some() || matches!(self.content, Content::Input(_))
     }
 
     fn focusable(&self) -> bool {
@@ -63,7 +63,7 @@ impl Element {
         }
     }
 
-    fn find(&self, id: NodeId) -> Option<&Element> {
+    pub(super) fn find(&self, id: NodeId) -> Option<&Element> {
         if self.id == id {
             return Some(self);
         }
@@ -140,6 +140,14 @@ impl Ui {
     pub fn set_focus(&mut self, id: Option<NodeId>) {
         let id = id.filter(|&id| self.root.find(id).is_some_and(Element::focusable));
         if id != self.focus.id {
+            if let Some(widget) = self
+                .focus
+                .id
+                .and_then(|id| self.root.find(id))
+                .and_then(|node| node.widget.as_ref())
+            {
+                widget.borrow_mut().window_focus(false);
+            }
             self.edit(Edit::ClearCompose);
             self.focus.selecting = false;
         }
@@ -169,12 +177,20 @@ impl Ui {
             let composing = matches!(&node.content, Content::Input(field) if field.composing());
             self.focus.selecting = false;
             if composing {
+                if let Some(widget) = self
+                    .focus
+                    .id
+                    .and_then(|id| self.root.find(id))
+                    .and_then(|node| node.widget.as_ref())
+                {
+                    widget.borrow_mut().window_focus(false);
+                }
                 self.edit(Edit::ClearCompose);
             }
         }
     }
 
-    fn step_focus(&mut self, backwards: bool) -> bool {
+    pub(super) fn step_focus(&mut self, backwards: bool) -> bool {
         let mut stops = Vec::new();
         self.root.tab_stops(self.focus.id, &mut stops);
         if stops.is_empty() {
@@ -322,8 +338,9 @@ impl Ui {
                     let Some(selected) = field.selected() else {
                         return false;
                     };
-                    self.clipboard.write(selected);
-                    letter == "x" && self.type_text(Edit::Insert(""))
+                    self.clipboard.write(selected)
+                        && letter == "x"
+                        && self.type_text(Edit::Insert(""))
                 }
                 "v" => match self.clipboard.read() {
                     Some(text) => self.type_text(Edit::Insert(&text)),
@@ -348,6 +365,7 @@ impl Ui {
         }
         match event {
             ImeEvent::Compose(text, cursor) => self.type_text(Edit::Compose(&text, cursor)),
+            ImeEvent::Commit(text) if text.is_empty() => self.type_text(Edit::ClearCompose),
             ImeEvent::Commit(text) => {
                 self.edit(Edit::ClearCompose) && self.type_text(Edit::Insert(&text))
             }
@@ -428,6 +446,14 @@ impl Ui {
 
     pub(super) fn activate(&mut self, active: bool) -> bool {
         if !active {
+            if let Some(widget) = self
+                .focus
+                .id
+                .and_then(|id| self.root.find(id))
+                .and_then(|node| node.widget.as_ref())
+            {
+                widget.borrow_mut().window_focus(false);
+            }
             self.edit(Edit::ClearCompose);
         }
         self.focus.active = active;
