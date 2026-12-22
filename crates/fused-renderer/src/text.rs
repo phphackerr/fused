@@ -4,8 +4,8 @@ use parley::{
 };
 use std::borrow::Cow;
 use vello::{
-    Glyph, Scene,
-    kurbo::Affine,
+    FontEmbolden, Glyph, Scene,
+    kurbo::{Affine, Diagonal2},
     peniko::{Color, Fill},
 };
 
@@ -141,6 +141,7 @@ pub(crate) fn draw_layout(
     transform: Affine,
     color: Color,
 ) {
+    let contrast = contrast(color);
     for line in layout.lines() {
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(glyphs) = item else {
@@ -156,6 +157,9 @@ pub(crate) fn draw_layout(
                 .draw_glyphs(run.font())
                 .font_size(run.font_size())
                 .normalized_coords(&coords)
+                // Aligns horizontal strokes and baselines to whole pixels.
+                .hint(true)
+                .font_embolden(FontEmbolden::new(Diagonal2::new(contrast, contrast)))
                 .glyph_transform(run.synthesis().skew().map(slant))
                 .transform(transform)
                 .brush(color)
@@ -197,6 +201,19 @@ pub(crate) fn draw_layout(
     }
 }
 
+/// Extra glyph thickness in device pixels. Partly covered pixels are blended in
+/// sRGB, which makes light text look thin and faded. Dark text needs no change.
+fn contrast(color: Color) -> f64 {
+    const LIGHTEST: f64 = 0.08;
+    const DARK: f64 = 0.25;
+    // A few steps keep the number of cached glyph variants small.
+    const STEPS: f64 = 4.;
+    let [r, g, b, _] = color.components.map(f64::from);
+    let brightness = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let lightness = ((brightness - DARK) / (1. - DARK)).max(0.);
+    (lightness * STEPS).round() / STEPS * LIGHTEST
+}
+
 /// Slant for a font without an italic face. It applies to glyph outlines,
 /// whose y axis points up, so a positive skew leans the top to the right.
 fn slant(degrees: f32) -> Affine {
@@ -206,6 +223,14 @@ fn slant(degrees: f32) -> Affine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_light_text_gets_thicker() {
+        assert_eq!(contrast(Color::from_rgb8(0x20, 0x20, 0x20)), 0.);
+        assert_eq!(contrast(Color::from_rgb8(0xff, 0xff, 0xff)), 0.08);
+        let gray = contrast(Color::from_rgb8(0xc5, 0xc8, 0xc6));
+        assert!(gray > 0.05 && gray < 0.08);
+    }
 
     #[test]
     fn synthetic_italic_leans_right() {

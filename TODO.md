@@ -16,6 +16,7 @@ Work that was postponed or left out on purpose. Remove an item when it lands. La
 - [ ] Text in buttons that depends on state: `<button>{label}</button>`
 - [ ] `opacity` outside `:disabled`
 - [ ] Bold text in a font without a bold face, such as Lucida Console. It is drawn at normal weight today.
+- [ ] Subpixel (ClearType) text. Glyphs are smoothed in gray only, so vertical strokes are softer than in Windows apps at 100% scale.
 
 ## Components
 
