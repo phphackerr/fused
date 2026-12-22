@@ -49,6 +49,16 @@ The compiled editor-row fixture in `tests/handlers/src/App.fused` uses a keyed l
 
 Text elements also accept `style:font-weight={weight}` and `style:text-decoration={(underline, strikethrough)}`. These bindings let a terminal group adjacent cells with the same text style and update an existing run when its attributes change.
 
+## Drawing text
+
+Vello draws shapes, and `fused-renderer` draws glyphs with its own render pass. Each glyph is fitted to the pixel grid, rasterized once for a font, size, and quarter of a pixel, and kept in a texture. By default the red, green, and blue stripes of a pixel get separate coverage. `TextSmoothing::System` does this only on Windows with ClearType and is gray elsewhere.
+
+A frame consists of layers, each with its shapes below its text. A rectangle that covers earlier text joins the text pass. Any other shape above text starts a new layer, which costs one more Vello pass. Color glyphs, glyphs larger than 128 device pixels, and text in groups with opacity are drawn by Vello.
+
+A font without a bold or italic face gets thicker or slanted outlines.
+
+`TextRendering` changes the appearance of all text in a window: the smoothing (system, subpixel, or gray), the density of letters, and the way their edges are mixed with the background. Pass a signal to `Ui::with_text_rendering` and write to it at any time, or implement `Application::text_rendering`. A change of the ClearType setting in Windows applies when the window is next drawn. By default the text uses subpixels, a density of 1.4, and `TextBlending::Linear`, which mixes edges by the amount of light and thickens dark letters to keep them from fading.
+
 ## Text measurement and scrolling
 
 Run `cargo run -p fused-reader` and resize the window. The [article](examples/reader/src/App.fused) keeps its heading outside the scrolling panel.

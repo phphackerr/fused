@@ -7,8 +7,14 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
 image.workspace = true
 parley.workspace = true
 pollster.workspace = true
+skrifa.workspace = true
 thiserror.workspace = true
 vello.workspace = true
+zeno.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

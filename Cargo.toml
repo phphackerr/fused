@@ -16,13 +16,17 @@ fused-reactive = { path = "crates/fused-reactive", version = "0.0.1" }
 fused-style = { path = "crates/fused-style", version = "0.0.1" }
 fused-renderer = { path = "crates/fused-renderer", version = "0.0.1" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+bytemuck = { version = "1", features = ["derive"] }
 arboard = { version = "3.6", default-features = false }
 parley = "0.14"
 pollster = "1.0.3"
+skrifa = "0.50"
 taffy = "0.17"
 thiserror = "2"
 vello = "0.12.1"
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 winit = "0.30"
+zeno = "0.3.3"
 lightningcss = { version = "1.0.0-alpha.72", default-features = false }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"

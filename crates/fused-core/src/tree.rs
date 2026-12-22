@@ -2,9 +2,9 @@
 use crate::{
     Application, ButtonState, Canvas, Clipboard, Cursor, Distribution, ImeEvent, KeyEvent, Leading,
     Length, Modifiers, Overflow, Placement, PointerEvent, Rect, SecondaryButton, TextAlign,
-    WindowError, Wrap, clipboard::SystemClipboard,
+    TextRendering, WindowError, Wrap, clipboard::SystemClipboard,
 };
-use fused_reactive::Subscription;
+use fused_reactive::{Signal, Subscription};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -862,6 +862,8 @@ pub struct Ui {
     fonts: fused_renderer::Typesetter,
     root: Element,
     background: u32,
+    text_rendering: Option<Signal<TextRendering>>,
+    _text_rendering_redraw: Option<Subscription>,
 }
 
 impl Ui {
@@ -878,6 +880,8 @@ impl Ui {
             request: None,
             viewport: (0., 0.),
             fonts: Default::default(),
+            text_rendering: None,
+            _text_rendering_redraw: None,
         }
     }
     pub fn root(&self) -> &Element {
@@ -887,6 +891,13 @@ impl Ui {
     /// Replace the system clipboard, for example in tests.
     pub fn with_clipboard(mut self, clipboard: impl Clipboard + 'static) -> Self {
         self.clipboard = Box::new(clipboard);
+        self
+    }
+
+    /// Choose the appearance of all text. Writing to the signal applies the
+    /// new options to the open window.
+    pub fn with_text_rendering(mut self, options: Signal<TextRendering>) -> Self {
+        self.text_rendering = Some(options);
         self
     }
 }
@@ -915,7 +926,19 @@ impl Application for Ui {
     }
     fn on_redraw_ready(&mut self, request: Rc<dyn Fn()>) {
         self.root.connect(&request);
+        self._text_rendering_redraw = self.text_rendering.clone().map(|options| {
+            let request = request.clone();
+            Subscription::new(move || {
+                options.with(|_| ());
+                request();
+            })
+        });
         self.request = Some(request);
+    }
+    fn text_rendering(&self) -> TextRendering {
+        self.text_rendering
+            .as_ref()
+            .map_or_else(Default::default, Signal::get)
     }
     fn background(&self) -> u32 {
         self.background

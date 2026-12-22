@@ -15,8 +15,7 @@ Work that was postponed or left out on purpose. Remove an item when it lands. La
 - [ ] Attribute selectors such as `input[type=checkbox]`. Today a class is needed to style a checkbox and a text input differently.
 - [ ] Text in buttons that depends on state: `<button>{label}</button>`
 - [ ] `opacity` outside `:disabled`
-- [ ] Bold text in a font without a bold face, such as Lucida Console. It is drawn at normal weight today.
-- [ ] Subpixel (ClearType) text. Glyphs are smoothed in gray only, so vertical strokes are softer than in Windows apps at 100% scale.
+- [ ] Subpixel (ClearType) text in disabled elements. A group with opacity is drawn with gray smoothing.
 
 ## Components
 

@@ -7,7 +7,9 @@ mod task;
 mod window;
 
 pub use clipboard::{Clipboard, SystemClipboard};
-pub use fused_renderer::{Alignment, Canvas, LineHeight, Rect, Text};
+pub use fused_renderer::{
+    Alignment, Canvas, LineHeight, Rect, Text, TextBlending, TextRendering, TextSmoothing,
+};
 pub use fused_style::{
     BorderEdge, Distribution, Leading, Length, ObjectFit, Overflow, Placement, TextAlign, Wrap,
 };

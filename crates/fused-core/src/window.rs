@@ -2,7 +2,7 @@ use crate::{
     ImeEvent, KeyEvent, Modifiers, PointerEvent, SecondaryButton,
     keyboard::{modifiers, translate},
 };
-use fused_renderer::{Canvas, Rect, RenderError, Renderer};
+use fused_renderer::{Canvas, Rect, RenderError, Renderer, TextRendering};
 use std::{sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
@@ -101,6 +101,10 @@ pub trait Application {
     }
     fn background(&self) -> u32 {
         0xffffff
+    }
+    /// Appearance of all text in the window. It is read before every frame.
+    fn text_rendering(&self) -> TextRendering {
+        TextRendering::default()
     }
 }
 
@@ -210,6 +214,7 @@ impl<A: Application> Host<A> {
                 }
                 self.canvas
                     .begin(window.scale_factor(), self.app.background());
+                self.canvas.set_text_rendering(self.app.text_rendering());
                 self.app.draw(&mut self.canvas);
                 window.pre_present_notify();
                 if !renderer.present(&self.canvas, size.width, size.height)? {

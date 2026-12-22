@@ -1,8 +1,16 @@
-use super::Canvas;
+use crate::{
+    Canvas, TextBlending,
+    glyph::Smoothing,
+    overlay::{Overlay, Settings},
+};
 use vello::{
     AaConfig, RenderParams,
+    peniko::Color,
     util::{RenderContext, RenderSurface},
-    wgpu::{PresentMode, SurfaceTarget},
+    wgpu::{
+        self, PresentMode, SurfaceTarget,
+        util::{TextureBlitter, TextureBlitterBuilder},
+    },
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -13,7 +21,9 @@ pub enum RenderError {
 
 pub struct Renderer {
     surface: RenderSurface<'static>,
-    renderer: vello::Renderer,
+    painter: Painter,
+    /// Whether the surface can mix colors by the amount of light.
+    linear: bool,
     context: RenderContext,
 }
 
@@ -24,17 +34,24 @@ impl Renderer {
         height: u32,
     ) -> Result<Self, RenderError> {
         let mut context = RenderContext::new();
-        let surface = pollster::block_on(context.create_surface(
+        let mut surface = pollster::block_on(context.create_surface(
             window,
             width.max(1),
             height.max(1),
             PresentMode::AutoVsync,
         ))?;
-        let renderer =
-            vello::Renderer::new(&context.devices[surface.dev_id].device, Default::default())?;
+        let handle = &context.devices[surface.dev_id];
+        let abilities = handle.adapter().get_downlevel_capabilities().flags;
+        let linear = abilities.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        if linear {
+            surface.config.view_formats = vec![surface.format.add_srgb_suffix()];
+            context.configure_surface(&surface);
+        }
+        let painter = Painter::new(&handle.device, surface.format)?;
         Ok(Self {
             surface,
-            renderer,
+            painter,
+            linear,
             context,
         })
     }
@@ -70,23 +87,17 @@ impl Renderer {
             | CurrentSurfaceTexture::Validation => return Ok(false),
         };
         let gpu = &self.context.devices[s.dev_id];
-        self.renderer.render_to_texture(
-            &gpu.device,
-            &gpu.queue,
-            &canvas.scene,
-            &s.target_view,
-            &RenderParams {
-                base_color: canvas.background,
-                width,
-                height,
-                antialiasing_method: AaConfig::Area,
-            },
-        )?;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let view = frame.texture.create_view(&Default::default());
-        s.blitter
-            .copy(&gpu.device, &mut encoder, &s.target_view, &view);
-        gpu.queue.submit([encoder.finish()]);
+        let linear_view = self.linear.then(|| linear_view(&frame.texture));
+        let target = Target {
+            shapes: &s.target_view,
+            output: &view,
+            linear: linear_view.as_ref(),
+            width,
+            height,
+        };
+        self.painter
+            .paint(&gpu.device, &gpu.queue, canvas, target)?;
         gpu.queue.present(frame);
         // A surface cannot be reconfigured while one of its frames is alive.
         if suboptimal {
@@ -95,3 +106,91 @@ impl Renderer {
         Ok(true)
     }
 }
+
+fn linear_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(texture.format().add_srgb_suffix()),
+        ..Default::default()
+    })
+}
+
+struct Target<'a> {
+    /// Receives the shapes of one layer at a time.
+    shapes: &'a wgpu::TextureView,
+    output: &'a wgpu::TextureView,
+    /// The same texture for mixing by the amount of light, if supported.
+    linear: Option<&'a wgpu::TextureView>,
+    width: u32,
+    height: u32,
+}
+
+/// Draws the layers of a canvas, each with its shapes below its text.
+struct Painter {
+    shapes: vello::Renderer,
+    blitter: TextureBlitter,
+    overlay: Overlay,
+}
+
+impl Painter {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Result<Self, RenderError> {
+        Ok(Self {
+            shapes: vello::Renderer::new(device, Default::default())?,
+            blitter: TextureBlitterBuilder::new(device, format)
+                .blend_state(wgpu::BlendState::ALPHA_BLENDING)
+                .build(),
+            overlay: Overlay::new(device, format),
+        })
+    }
+
+    fn paint(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        canvas: &Canvas,
+        target: Target,
+    ) -> Result<(), RenderError> {
+        let layers = canvas.layers();
+        let items = layers.iter().map(|layer| layer.items());
+        let options = canvas.text_rendering();
+        let linear = target
+            .linear
+            .filter(|_| options.blending == TextBlending::Linear);
+        let settings = Settings {
+            size: (target.width, target.height),
+            smoothing: Smoothing::new(options.smoothing),
+            density: options.safe_density(),
+            linear: linear.is_some(),
+        };
+        let ranges = self
+            .overlay
+            .prepare(device, queue, settings, items, canvas.glyphs());
+        for (i, (layer, instances)) in layers.iter().zip(ranges).enumerate() {
+            let params = RenderParams {
+                base_color: if i == 0 {
+                    canvas.background()
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: target.width,
+                height: target.height,
+                antialiasing_method: AaConfig::Area,
+            };
+            self.shapes
+                .render_to_texture(device, queue, layer.scene(), target.shapes, &params)?;
+            let mut encoder = device.create_command_encoder(&Default::default());
+            self.blitter
+                .copy(device, &mut encoder, target.shapes, target.output);
+            self.overlay.draw(
+                &mut encoder,
+                linear.unwrap_or(target.output),
+                linear.is_some(),
+                instances,
+            );
+            queue.submit([encoder.finish()]);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
