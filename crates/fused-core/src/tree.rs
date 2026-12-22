@@ -1,8 +1,8 @@
 //! Retained elements laid out in logical pixels.
 use crate::{
     Application, ButtonState, Canvas, Clipboard, Cursor, Distribution, ImeEvent, KeyEvent, Leading,
-    Length, Overflow, Placement, PointerEvent, Rect, TextAlign, WindowError, Wrap,
-    clipboard::SystemClipboard,
+    Length, Modifiers, Overflow, Placement, PointerEvent, Rect, SecondaryButton, TextAlign,
+    WindowError, Wrap, clipboard::SystemClipboard,
 };
 use fused_reactive::Subscription;
 use std::{
@@ -23,7 +23,9 @@ use focus::{Focus, Paint};
 mod geometry;
 mod history;
 mod scroll;
+mod style_binding;
 use scroll::Scroll;
+pub use style_binding::FontOverrides;
 mod label;
 mod picture;
 use label::Label;
@@ -93,6 +95,11 @@ pub struct Element {
     id: NodeId,
     bounds: Rect,
     background: Option<u32>,
+    positioned: Option<(bool, [Length; 4])>,
+    inset_binding: Option<style_binding::Binding<[Length; 4]>>,
+    font_binding: Option<Subscription>,
+    color_binding: Option<style_binding::Binding<[Option<u32>; 2]>>,
+    dimension_binding: Option<style_binding::Binding<[Option<Length>; 2]>>,
     width: Length,
     height: Length,
     scroll: Scroll,
@@ -135,6 +142,11 @@ impl Element {
                 ..Default::default()
             },
             background: None,
+            positioned: None,
+            inset_binding: None,
+            font_binding: None,
+            color_binding: None,
+            dimension_binding: None,
             width: Length::Px(width),
             height: Length::Px(height),
             scroll: Scroll::default(),
@@ -332,7 +344,13 @@ impl Element {
         self
     }
 
-    /// Per-side margins: top, right, bottom, left.
+    /// Position an element with insets in top, right, bottom, left order.
+    pub fn positioned(mut self, absolute: bool, inset: [Length; 4]) -> Self {
+        self.positioned = Some((absolute, inset));
+        self
+    }
+
+    /// Set the margin in top, right, bottom, left order.
     pub fn margin(mut self, top: Length, right: Length, bottom: Length, left: Length) -> Self {
         self.margin = [top, right, bottom, left];
         self
@@ -399,6 +417,50 @@ impl Element {
             TextAlign::Justify => A::Justify,
         };
         self.restyle(|label| label.set_alignment(align));
+        self
+    }
+
+    /// Bind text-face overrides on a label.
+    pub fn bound_font(mut self, read: impl Fn() -> FontOverrides + 'static) -> Self {
+        if let Content::Label { label, .. } = &self.content {
+            let label = label.clone();
+            let last = RefCell::new(None);
+            self.font_binding = Some(Subscription::new(move || {
+                let value = read();
+                if last.borrow().as_ref() == Some(&value) {
+                    return;
+                }
+
+                let mut label = label.borrow_mut();
+                label.edit_face(|face| {
+                    if let Some(family) = &value.family {
+                        face.family = Some(family.clone());
+                    }
+                    if let Some(size) = value.size.filter(|v| v.is_finite() && *v > 0.) {
+                        face.size = size;
+                    }
+                    if let Some(line) = value.line_height.filter(|v| v.is_finite() && *v > 0.) {
+                        face.line_height = Some(fused_renderer::LineHeight::Absolute(line));
+                    }
+                    if let Some(weight) = value.weight.filter(|v| v.is_finite()) {
+                        face.weight = weight.clamp(1., 1000.);
+                    }
+                    if let Some(italic) = value.italic {
+                        face.italic = italic;
+                    }
+                    if let Some((underline, strikethrough)) = value.decoration {
+                        face.underline = underline;
+                        face.strikethrough = strikethrough;
+                    }
+                });
+                let request = label.request.clone();
+                drop(label);
+                last.replace(Some(value));
+                if let Some(request) = request {
+                    request();
+                }
+            }));
+        }
         self
     }
 
@@ -531,6 +593,15 @@ impl Element {
     }
 
     fn connect(&self, request: &Rc<dyn Fn()>) {
+        if let Some(binding) = &self.color_binding {
+            binding.connect(request);
+        }
+        if let Some(binding) = &self.dimension_binding {
+            binding.connect(request);
+        }
+        if let Some(binding) = &self.inset_binding {
+            binding.connect(request);
+        }
         if let Some(widget) = &self.widget {
             widget.borrow_mut().on_redraw_ready(request.clone());
         }
@@ -541,6 +612,11 @@ impl Element {
             label,
             _subscription: Some(_),
         } = &self.content
+        {
+            label.borrow_mut().request = Some(request.clone());
+        }
+        if self.font_binding.is_some()
+            && let Content::Label { label, .. } = &self.content
         {
             label.borrow_mut().request = Some(request.clone());
         }
@@ -617,7 +693,8 @@ impl Element {
 
     fn paint_content(&self, canvas: &mut Canvas, state: &Paint) {
         let look = self.is_disabled().then_some(&self.disabled_style);
-        if let Some(background) = self.background {
+        let [foreground, background] = self.reactive_colors();
+        if let Some(background) = background.or(self.background) {
             canvas.rounded_rect(self.bounds, self.radius, background);
         }
         if let Some(button) = &self.button {
@@ -636,9 +713,11 @@ impl Element {
             }
             Content::Label { label, .. } => {
                 let area = self.inside_borders();
-                label
-                    .borrow()
-                    .draw(canvas, area, look.and_then(|look| look.color))
+                label.borrow().draw(
+                    canvas,
+                    area,
+                    look.and_then(|look| look.color).or(foreground),
+                )
             }
             Content::Input(field) => {
                 let focused = look.is_none() && state.focus == Some(self.id);
@@ -777,6 +856,7 @@ pub struct Ui {
     clipboard: Box<dyn Clipboard>,
     drag: Option<scroll::Drag>,
     pointer_position: Option<(f32, f32)>,
+    hovered_widget: Option<NodeId>,
     request: Option<Rc<dyn Fn()>>,
     viewport: (f32, f32),
     fonts: fused_renderer::Typesetter,
@@ -791,6 +871,7 @@ impl Ui {
             focus: Focus::default(),
             clipboard: Box::new(SystemClipboard::default()),
             pointer_position: None,
+            hovered_widget: None,
             drag: None,
             root,
             background,
@@ -814,26 +895,19 @@ impl Application for Ui {
     fn on_wake_ready(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
         self.widget_wake = Some(wake);
     }
-    fn native_key(
-        &mut self,
-        event: &winit::event::KeyEvent,
-        mods: winit::keyboard::ModifiersState,
-    ) -> Option<bool> {
-        if mods.control_key()
-            && event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Tab)
-        {
-            return Some(self.step_focus(mods.shift_key()));
-        }
-        let node = self.root.find(self.focused()?)?;
-        node.widget.as_ref()?.borrow_mut().native_key(event, mods)
-    }
     fn scroll(&mut self, dx: f32, dy: f32) -> bool {
-        if let Some(node) = self.focused().and_then(|id| self.root.find(id))
+        self.scroll_with_modifiers(dx, dy, Modifiers::default())
+    }
+    fn scroll_with_modifiers(&mut self, dx: f32, dy: f32, modifiers: Modifiers) -> bool {
+        if let Some(node) = self
+            .hovered_widget
+            .or_else(|| self.focused())
+            .and_then(|id| self.root.find(id))
             && let Some(widget) = &node.widget
             && self
                 .pointer_position
                 .is_some_and(|p| node.bounds.contains(p))
-            && widget.borrow_mut().scroll(dx, dy)
+            && widget.borrow_mut().scroll_with_modifiers(dx, dy, modifiers)
         {
             return true;
         }
@@ -857,7 +931,8 @@ impl Application for Ui {
         if self.root.reconcile()? || self.root.needs_measure() {
             self.place()?
         } else {
-            self.root.sync_fields(&mut self.fonts)
+            self.root.sync_fields(&mut self.fonts);
+            self.root.refresh_text_and_overlays(&mut self.fonts, false);
         }
         self.root.visit_widgets(&mut |widget, _| widget.prepare())
     }
@@ -867,16 +942,68 @@ impl Application for Ui {
     fn cursor(&self) -> Cursor {
         self.cursor_at_pointer()
     }
+    fn secondary_pointer(
+        &mut self,
+        button: SecondaryButton,
+        pressed: bool,
+        point: (f32, f32),
+        modifiers: Modifiers,
+    ) -> bool {
+        let target = if pressed {
+            self.root.control_at(point)
+        } else {
+            self.focused().and_then(|id| self.root.find(id))
+        };
+        let Some(node) = target else { return false };
+        let Some(widget) = &node.widget else {
+            return false;
+        };
+        let id = node.id();
+        let local = (point.0 - node.bounds.x, point.1 - node.bounds.y);
+        let handled = widget
+            .borrow_mut()
+            .secondary_pointer(button, pressed, local, modifiers);
+        if handled && pressed {
+            self.set_focus(Some(id));
+        }
+        handled
+    }
+    fn context_menu(&mut self, point: (f32, f32)) -> bool {
+        let Some(node) = self.root.control_at(point) else {
+            return false;
+        };
+        let Some(widget) = &node.widget else {
+            return false;
+        };
+        let id = node.id();
+        let local = (point.0 - node.bounds.x, point.1 - node.bounds.y);
+        let handled = widget.borrow_mut().context_menu(local);
+        if handled {
+            self.set_focus(Some(id));
+        }
+        handled
+    }
     fn key(&mut self, event: KeyEvent) -> bool {
-        if event.key != crate::Key::Tab
-            && let Some(widget) = self
-                .focused()
-                .and_then(|id| self.root.find(id))
-                .and_then(|node| node.widget.as_ref())
+        if event.key == crate::Key::Tab && event.modifiers.control {
+            return self.step_focus(event.modifiers.shift);
+        }
+        if let Some(widget) = self
+            .focused()
+            .and_then(|id| self.root.find(id))
+            .filter(|node| !node.is_disabled())
+            .and_then(|node| node.widget.as_ref())
         {
             return widget.borrow_mut().key(event);
         }
         self.press_key(event)
+    }
+
+    fn key_up(&mut self, event: KeyEvent) -> bool {
+        self.focused()
+            .and_then(|id| self.root.find(id))
+            .filter(|node| !node.is_disabled())
+            .and_then(|node| node.widget.as_ref())
+            .is_some_and(|widget| widget.borrow_mut().key_up(event))
     }
     fn ime(&mut self, event: ImeEvent) -> bool {
         if let Some(widget) = self
@@ -909,9 +1036,27 @@ impl Application for Ui {
         self.activate(focused) || changed
     }
     fn next_frame(&self) -> Option<std::time::Instant> {
+        let widget = self
+            .focused()
+            .and_then(|id| self.root.find(id))
+            .and_then(|node| node.widget.as_ref())
+            .and_then(|widget| widget.borrow().next_frame());
+        let hover = self
+            .hovered_widget
+            .filter(|id| Some(*id) != self.focused())
+            .and_then(|id| self.root.find(id))
+            .and_then(|node| node.widget.as_ref())
+            .and_then(|widget| widget.borrow().next_frame());
         self.next_blink()
+            .into_iter()
+            .chain(widget)
+            .chain(hover)
+            .min()
     }
     fn pointer(&mut self, event: PointerEvent) -> bool {
+        self.pointer_with_modifiers(event, Modifiers::default())
+    }
+    fn pointer_with_modifiers(&mut self, event: PointerEvent, modifiers: Modifiers) -> bool {
         match event {
             PointerEvent::Move(x, y) => self.pointer_position = Some((x, y)),
             PointerEvent::Leave | PointerEvent::Cancel => self.pointer_position = None,
@@ -921,6 +1066,31 @@ impl Application for Ui {
             return true;
         }
         let focus = self.focus_pointer(event);
+        let hovered = self
+            .pointer_position
+            .and_then(|point| self.root.control_at(point))
+            .filter(|node| node.widget.is_some())
+            .map(Element::id);
+        let previous = std::mem::replace(&mut self.hovered_widget, hovered);
+        let focused = self.focused();
+        let mut hover_changed = false;
+        if previous != hovered
+            && previous != focused
+            && let Some(widget) = previous
+                .and_then(|id| self.root.find(id))
+                .and_then(|node| node.widget.as_ref())
+        {
+            hover_changed |= widget.borrow_mut().pointer(PointerEvent::Leave);
+        }
+        if hovered != focused
+            && let Some(node) = hovered.and_then(|id| self.root.find(id))
+            && let (Some((x, y)), Some(widget)) = (self.pointer_position, &node.widget)
+        {
+            hover_changed |= widget.borrow_mut().pointer_with_modifiers(
+                PointerEvent::Move(x - node.bounds.x, y - node.bounds.y),
+                modifiers,
+            );
+        }
         let changed = self
             .focused()
             .and_then(|id| self.root.find(id))
@@ -928,16 +1098,19 @@ impl Application for Ui {
                 let widget = node.widget.as_ref()?;
                 let mut widget = widget.borrow_mut();
                 if let Some((x, y)) = self.pointer_position {
-                    widget.pointer(PointerEvent::Move(x - node.bounds.x, y - node.bounds.y));
+                    widget.pointer_with_modifiers(
+                        PointerEvent::Move(x - node.bounds.x, y - node.bounds.y),
+                        modifiers,
+                    );
                 }
                 Some(if matches!(event, PointerEvent::Move(..)) {
                     true
                 } else {
-                    widget.pointer(event)
+                    widget.pointer_with_modifiers(event, modifiers)
                 })
             })
             .unwrap_or(false);
-        self.root.dispatch(event) || focus || changed
+        self.root.dispatch(event) || focus || changed || hover_changed
     }
 }
 

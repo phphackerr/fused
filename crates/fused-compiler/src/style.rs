@@ -184,6 +184,8 @@ impl Border {
 
 #[derive(Default, Clone)]
 pub struct Style {
+    pub absolute: Option<bool>,
+    pub inset: Margin,
     pub width: Option<Length>,
     pub height: Option<Length>,
     pub min_width: Option<Length>,
@@ -384,6 +386,28 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
     };
     let gap_px = || px_value(v);
     match (name, state) {
+        ("position", "") => {
+            style.absolute = Some(match v {
+                "absolute" => true,
+                "relative" => false,
+                _ => return None,
+            })
+        }
+        ("inset", "") => {
+            let values = v
+                .split_ascii_whitespace()
+                .map(margin_length_for)
+                .collect::<Option<Vec<_>>>()?;
+            if !(1..=4).contains(&values.len()) {
+                return None;
+            }
+            style.inset = Margin::shorthand(&values);
+        }
+        ("top", "") => style.inset.top = Some(margin_length()?),
+        ("right", "") => style.inset.right = Some(margin_length()?),
+        ("bottom", "") => style.inset.bottom = Some(margin_length()?),
+        ("left", "") => style.inset.left = Some(margin_length()?),
+
         ("background" | "background-color", "hover") => style.hover = Some(color(v)?),
         ("background" | "background-color", "active") => style.active = Some(color(v)?),
         ("background" | "background-color", "focus") => style.focus = Some(color(v)?),
@@ -802,6 +826,8 @@ impl Rules {
                     min_height: properties.min_height.or(style.min_height),
                     max_width: properties.max_width.or(style.max_width),
                     max_height: properties.max_height.or(style.max_height),
+                    absolute: properties.absolute.or(style.absolute),
+                    inset: style.inset.overlay(properties.inset),
                     margin: style.margin.overlay(properties.margin),
                     overflow_x: properties.overflow_x.or(style.overflow_x),
                     overflow_y: properties.overflow_y.or(style.overflow_y),

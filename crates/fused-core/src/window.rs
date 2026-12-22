@@ -1,5 +1,5 @@
 use crate::{
-    ImeEvent, KeyEvent, PointerEvent,
+    ImeEvent, KeyEvent, Modifiers, PointerEvent, SecondaryButton,
     keyboard::{modifiers, translate},
 };
 use fused_renderer::{Canvas, Rect, RenderError, Renderer};
@@ -35,15 +35,14 @@ pub enum Cursor {
 }
 
 pub trait Application {
-    /// Receive native keys for controls that need terminal-specific key encoding.
-    /// Return Some(redraw) to consume the event, or None for normal dispatch.
-    fn native_key(&mut self, _: &winit::event::KeyEvent, _: ModifiersState) -> Option<bool> {
-        None
-    }
     /// Receive a thread-safe handle for waking the window from external I/O.
     fn on_wake_ready(&mut self, _: Arc<dyn Fn() + Send + Sync>) {}
     /// Handle a key press. Return true when a redraw is needed.
     fn key(&mut self, _event: KeyEvent) -> bool {
+        false
+    }
+    /// Handle a key release. Return true when a redraw is needed.
+    fn key_up(&mut self, _event: KeyEvent) -> bool {
         false
     }
     fn ime(&mut self, _event: ImeEvent) -> bool {
@@ -64,6 +63,13 @@ pub trait Application {
     fn scroll(&mut self, _dx: f32, _dy: f32) -> bool {
         false
     }
+    fn scroll_with_modifiers(&mut self, dx: f32, dy: f32, _modifiers: Modifiers) -> bool {
+        self.scroll(dx, dy)
+    }
+    /// Optional title supplied by the application. None restores the launch title.
+    fn window_title(&self) -> Option<&str> {
+        None
+    }
     /// Apply pending structural changes before drawing a frame.
     fn prepare(&mut self) -> Result<(), WindowError> {
         Ok(())
@@ -74,6 +80,22 @@ pub trait Application {
     fn draw(&mut self, canvas: &mut Canvas);
     /// Return true when the visual state changed.
     fn pointer(&mut self, event: PointerEvent) -> bool;
+    fn pointer_with_modifiers(&mut self, event: PointerEvent, _: Modifiers) -> bool {
+        self.pointer(event)
+    }
+    fn secondary_pointer(
+        &mut self,
+        _button: SecondaryButton,
+        _pressed: bool,
+        _point: (f32, f32),
+        _modifiers: Modifiers,
+    ) -> bool {
+        false
+    }
+    /// Request a context menu at the pointer in local logical pixels.
+    fn context_menu(&mut self, _: (f32, f32)) -> bool {
+        false
+    }
     fn cursor(&self) -> Cursor {
         Cursor::Default
     }
@@ -85,10 +107,12 @@ pub trait Application {
 struct Host<A> {
     app: A,
     title: String,
+    displayed_title: Option<String>,
     initial: LogicalSize<f64>,
     active: Option<(Arc<Window>, Renderer)>,
     canvas: Canvas,
     modifiers: ModifiersState,
+    pointer_position: Option<(f32, f32)>,
     ime: Option<Rect>,
     error: Option<WindowError>,
 }
@@ -101,10 +125,12 @@ pub fn run(
     let mut host = Host {
         app,
         title: title.into(),
+        displayed_title: None,
         initial: LogicalSize::new(size.0 as f64, size.1 as f64),
         active: None,
         canvas: Canvas::default(),
         modifiers: ModifiersState::empty(),
+        pointer_position: None,
         ime: None,
         error: None,
     };
@@ -143,6 +169,7 @@ impl<A: Application> Host<A> {
                 window.request_redraw();
             }
         }));
+        self.displayed_title = None;
         window.set_visible(true);
         self.ime = None;
         self.active = Some((window, renderer));
@@ -176,6 +203,11 @@ impl<A: Application> Host<A> {
                     return Ok(());
                 }
                 self.app.prepare()?;
+                let title = self.app.window_title();
+                if title != self.displayed_title.as_deref() {
+                    window.set_title(title.unwrap_or(&self.title));
+                    self.displayed_title = title.map(str::to_owned);
+                }
                 self.canvas
                     .begin(window.scale_factor(), self.app.background());
                 self.app.draw(&mut self.canvas);
@@ -187,9 +219,13 @@ impl<A: Application> Host<A> {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(window.scale_factor());
+                self.pointer_position = Some((p.x, p.y));
                 Some(PointerEvent::Move(p.x, p.y))
             }
-            WindowEvent::CursorLeft { .. } => Some(PointerEvent::Leave),
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer_position = None;
+                Some(PointerEvent::Leave)
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * 40., y * 40.),
@@ -198,7 +234,10 @@ impl<A: Application> Host<A> {
                         (p.x, p.y)
                     }
                 };
-                if self.app.scroll(-dx, -dy) {
+                if self
+                    .app
+                    .scroll_with_modifiers(-dx, -dy, modifiers(self.modifiers))
+                {
                     window.request_redraw()
                 }
                 None
@@ -218,15 +257,15 @@ impl<A: Application> Host<A> {
                 event,
                 is_synthetic: false,
                 ..
-            } if event.state.is_pressed() => {
+            } => {
                 self.app.prepare()?;
-                let redraw = self
-                    .app
-                    .native_key(&event, self.modifiers)
-                    .unwrap_or_else(|| {
-                        translate(&event, modifiers(self.modifiers))
-                            .is_some_and(|event| self.app.key(event))
-                    });
+                let pressed = event.state.is_pressed();
+                let event = translate(&event, modifiers(self.modifiers));
+                let redraw = if pressed {
+                    self.app.key(event)
+                } else {
+                    self.app.key_up(event)
+                };
                 if redraw {
                     window.request_redraw()
                 }
@@ -247,6 +286,32 @@ impl<A: Application> Host<A> {
             }
             WindowEvent::MouseInput {
                 state,
+                button: button @ (MouseButton::Right | MouseButton::Middle),
+                ..
+            } => {
+                self.app.prepare()?;
+                let pressed = state == ElementState::Pressed;
+                let button = if button == MouseButton::Right {
+                    SecondaryButton::Right
+                } else {
+                    SecondaryButton::Middle
+                };
+                if let Some(point) = self.pointer_position
+                    && (self.app.secondary_pointer(
+                        button,
+                        pressed,
+                        point,
+                        modifiers(self.modifiers),
+                    ) || (button == SecondaryButton::Right
+                        && pressed
+                        && self.app.context_menu(point)))
+                {
+                    window.request_redraw();
+                }
+                None
+            }
+            WindowEvent::MouseInput {
+                state,
                 button: MouseButton::Left,
                 ..
             } => {
@@ -259,7 +324,9 @@ impl<A: Application> Host<A> {
             _ => return Ok(()),
         };
         if let Some(event) = pointer
-            && self.app.pointer(event)
+            && self
+                .app
+                .pointer_with_modifiers(event, modifiers(self.modifiers))
         {
             window.request_redraw()
         }

@@ -639,6 +639,55 @@ impl Generator<'_> {
             code = quote!(#code #disabled);
         }
         // Box-level properties apply to every element kind.
+        if node.inset.iter().any(Option::is_some) {
+            let mut reads = Reads::new(&self.bindings);
+            let mut sides = Vec::with_capacity(4);
+            for (dynamic, fallback) in node.inset.into_iter().zip(style.inset.resolve()) {
+                if let Some(raw) = dynamic {
+                    let mut expr = syn::parse_str(raw).map_err(|e| {
+                        Error::at(self.offset(raw), format!("invalid inset expression: {e}"))
+                    })?;
+                    reads.visit_expr_mut(&mut expr);
+                    sides.push(quote!(::fused::prelude::Length::Px(#expr)));
+                } else {
+                    sides.push(length(fallback));
+                }
+            }
+            let captures = reads.capture();
+            let absolute = style.absolute.unwrap_or(false);
+            code = quote!(#code.bound_inset(#absolute,{#captures move||[#(#sides),*]}));
+        } else if style.absolute.is_some() || style.inset.any() {
+            let absolute = style.absolute.unwrap_or(false);
+            let inset = style.inset.resolve().map(length);
+            code = quote!(#code.positioned(#absolute,[#(#inset),*]));
+        }
+        for (expressions, method, pixels) in [
+            (node.dimensions, format_ident!("bound_dimensions"), true),
+            (node.colors, format_ident!("bound_colors"), false),
+        ] {
+            if !expressions.iter().any(Option::is_some) {
+                continue;
+            }
+            let mut reads = Reads::new(&self.bindings);
+            let mut values = Vec::with_capacity(2);
+            for raw in expressions {
+                let Some(raw) = raw else {
+                    values.push(quote!(::core::option::Option::None));
+                    continue;
+                };
+                let mut expr = syn::parse_str(raw).map_err(|e| {
+                    Error::at(self.offset(raw), format!("invalid style expression: {e}"))
+                })?;
+                reads.visit_expr_mut(&mut expr);
+                values.push(if pixels {
+                    quote!(::core::option::Option::Some(::fused::prelude::Length::Px(#expr)))
+                } else {
+                    quote!(::core::option::Option::Some(#expr))
+                });
+            }
+            let captures = reads.capture();
+            code = quote!(#code.#method({#captures move || [#(#values),*]}));
+        }
         if style.margin.any() {
             let margin = style.margin.resolve().map(length);
             code = quote!(#code.margin(#(#margin),*));
@@ -724,6 +773,36 @@ impl Generator<'_> {
                     code = quote!(#code.border_sides([#(#edges),*]));
                 }
             }
+        }
+        if node.font.iter().any(Option::is_some) {
+            let mut reads = Reads::new(&self.bindings);
+            let mut values = Vec::with_capacity(node.font.len());
+            for (index, raw) in node.font.into_iter().enumerate() {
+                let Some(raw) = raw else {
+                    values.push(quote!(None));
+                    continue;
+                };
+                let mut expr = syn::parse_str(raw).map_err(|e| {
+                    Error::at(self.offset(raw), format!("invalid font expression: {e}"))
+                })?;
+                reads.visit_expr_mut(&mut expr);
+                values.push(if index == 0 {
+                    quote!(Some(::std::string::String::from(#expr)))
+                } else {
+                    quote!(Some(#expr))
+                });
+            }
+            let fields = [
+                "family",
+                "size",
+                "line_height",
+                "weight",
+                "decoration",
+                "italic",
+            ]
+            .map(|field| format_ident!("{field}"));
+            let captures = reads.capture();
+            code = quote!(#code.bound_font({#captures move || ::fused::prelude::FontOverrides {#(#fields: #values),*}}));
         }
         Ok((id, at, code))
     }

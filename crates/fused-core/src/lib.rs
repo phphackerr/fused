@@ -6,19 +6,21 @@ mod layout;
 mod task;
 mod window;
 
-pub use clipboard::Clipboard;
+pub use clipboard::{Clipboard, SystemClipboard};
 pub use fused_renderer::{Alignment, Canvas, LineHeight, Rect, Text};
 pub use fused_style::{
     BorderEdge, Distribution, Leading, Length, ObjectFit, Overflow, Placement, TextAlign, Wrap,
 };
-pub use input::{ButtonState, PointerEvent};
+pub use input::{ButtonState, PointerEvent, SecondaryButton};
 pub use keyboard::{ImeEvent, Key, KeyEvent, Modifiers};
 pub use layout::centered_column;
 pub use task::{Task, spawn};
 pub use window::{Application, Cursor, WindowError, run};
 mod tree;
-pub use fused_renderer::TextFace;
-pub use tree::{ButtonStyle, CheckboxStyle, DisabledStyle, Element, InputStyle, NodeId, Ui};
+pub use fused_renderer::{TextFace, Typesetter};
+pub use tree::{
+    ButtonStyle, CheckboxStyle, DisabledStyle, Element, FontOverrides, InputStyle, NodeId, Ui,
+};
 
 /// Uncommitted IME text for a custom editor or terminal.
 #[derive(Default)]

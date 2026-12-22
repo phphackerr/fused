@@ -24,6 +24,9 @@ const NONE: Modifiers = Modifiers {
     shift: false,
     command: false,
     word: false,
+    control: false,
+    alt: false,
+    super_key: false,
 };
 const SHIFT: Modifiers = Modifiers {
     shift: true,
@@ -45,6 +48,7 @@ fn press(ui: &mut Ui, key: Key, modifiers: Modifiers) -> bool {
         key,
         text,
         modifiers,
+        physical_ascii: None,
         repeat: false,
     });
     ui.prepare().unwrap();
@@ -180,6 +184,7 @@ fn tab_cycles_through_visible_controls_and_activates_buttons() {
         key: Key::Enter,
         text: None,
         modifiers: NONE,
+        physical_ascii: None,
         repeat: true,
     };
     ui.key(held);

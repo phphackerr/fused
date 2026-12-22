@@ -183,3 +183,56 @@ fn controls() {
     click(&mut ui, "once");
     wait_for(&mut ui, "[1, 2] 1 \"true true\" (1, \"t\") None");
 }
+
+#[test]
+fn compiled_overlay_positions_a_caret_without_moving_flow_content() {
+    let mut ui = app();
+    ui.layout((900., 1200.)).unwrap();
+    let panel = ui.root().children().last().unwrap().bounds();
+    let caret = find(ui.root(), "Caret").unwrap().bounds();
+    let flow = find(ui.root(), "Flow").unwrap().bounds();
+    assert_eq!((caret.x - panel.x, caret.y - panel.y), (80., 5.));
+    assert_eq!((caret.width, caret.height), (2., 20.));
+    assert_eq!((flow.x - panel.x, flow.y - panel.y), (60., 10.));
+}
+
+#[test]
+fn reactive_caret_moves_without_recreating_the_node_or_moving_siblings() {
+    let mut ui = app();
+    ui.layout((900., 1200.)).unwrap();
+    let before = find(ui.root(), "Caret").unwrap();
+    let (id, old_bounds) = (before.id(), before.bounds());
+    let flow = find(ui.root(), "Flow").unwrap().bounds();
+    click(&mut ui, "Move caret");
+    ui.prepare().unwrap();
+    let after = find(ui.root(), "Caret").unwrap();
+    assert_eq!(after.id(), id);
+    assert_eq!(after.bounds().x, old_bounds.x + 24.);
+    assert_eq!(after.bounds().y, old_bounds.y);
+    assert_eq!(find(ui.root(), "Flow").unwrap().bounds(), flow);
+}
+
+#[test]
+fn compiled_editor_row_updates_token_color_and_selection_width() {
+    let mut ui = app();
+    ui.layout((900., 1200.)).unwrap();
+    let token = find(ui.root(), "let ").unwrap();
+    let token_id = token.id();
+    let token_bounds = token.bounds();
+    let selection = find(ui.root(), "Selection").unwrap();
+    let selection_id = selection.id();
+    assert_eq!(selection.bounds().width, 24.);
+    assert_eq!(token.reactive_colors(), [Some(0xb38be1), None]);
+
+    click(&mut ui, "Move caret");
+    ui.prepare().unwrap();
+
+    let token = find(ui.root(), "let ").unwrap();
+    let selection = find(ui.root(), "Selection").unwrap();
+    assert_eq!(token.id(), token_id);
+    assert_eq!(token.bounds(), token_bounds);
+    assert_eq!(token.reactive_colors(), [Some(0x83c5e6), None]);
+    assert_eq!(selection.id(), selection_id);
+    assert_eq!(selection.bounds().width, 56.);
+    assert_eq!(selection.reactive_colors(), [None, Some(0x527099)]);
+}

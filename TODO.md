@@ -15,6 +15,7 @@ Work that was postponed or left out on purpose. Remove an item when it lands. La
 - [ ] Attribute selectors such as `input[type=checkbox]`. Today a class is needed to style a checkbox and a text input differently.
 - [ ] Text in buttons that depends on state: `<button>{label}</button>`
 - [ ] `opacity` outside `:disabled`
+- [ ] Bold text in a font without a bold face, such as Lucida Console. It is drawn at normal weight today.
 
 ## Components
 
@@ -27,6 +28,13 @@ Work that was postponed or left out on purpose. Remove an item when it lands. La
 - [ ] VS Code extension: highlighting and errors in `.fused` files
 - [ ] Language server
 - [ ] Check a full build of a project made by `fused new` without `--path`
+
+## Editor and terminal
+
+These live in the `fused-editor` and `fused-terminal` repositories.
+
+- [ ] Convert line endings in multi-line completions and other language server edits to those of the document
+- [ ] Try mouse reporting in a real full-screen program
 
 ## Accessibility
 

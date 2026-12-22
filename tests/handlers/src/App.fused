@@ -36,6 +36,16 @@
     let agreed = state(false);
     fn note(on: bool) { name = format!("{on} {agreed}"); }
     fn tick() { count += 1; }
+    let caret_left = state(80_f32);
+    let selection_width = state(24_f32);
+    let selection_color = state(0x354966_u32);
+    let segments = state(vec![(1_u32, "let ", 0_f32, 0xb38be1_u32), (2, "value", 32., 0xe5e9f0)]);
+    fn move_caret() {
+        caret_left += 24.;
+        selection_width += 32.;
+        selection_color = 0x527099;
+        segments[0].3 = 0x83c5e6;
+    }
 </script>
 
 <div>
@@ -63,4 +73,25 @@
     {#if count == 0}<button onclick={chain}>chain</button>{/if}
     <p>{format!("{items:?} {count} {name:?} {task:?} {chosen:?}")}</p>
     <p>{format!("started {}", started.len())}</p>
+    <div class="overlay-fixture">
+        <p class="overlay-flow">Flow</p>
+        <p class="overlay-caret" style:left={caret_left}>Caret</p>
+        <button class="overlay-move" onclick={move_caret}>Move caret</button>
+        <div class="editor-line">
+            <p class="editor-selection" style:width={selection_width} style:background-color={selection_color}>Selection</p>
+            {#each segments as segment (segment.0)}
+                <span class="editor-token" style:left={segment.2} style:color={segment.3}>{segment.1}</span>
+            {/each}
+        </div>
+    </div>
 </div>
+
+<style>
+    .overlay-fixture { position: absolute; top: 0; left: 0; width: 160px; height: 40px; }
+    .overlay-flow { width: 40px; height: 20px; }
+    .overlay-move { position: absolute; top: 0; left: 0; width: 50px; height: 20px; }
+    .editor-line { position: absolute; top: 22px; left: 0; width: 160px; height: 18px; align-items: start; justify-content: start; }
+    .editor-selection { position: absolute; left: 8px; top: 0; height: 18px; color: #354966; }
+    .editor-token { position: absolute; top: 0; height: 18px; font-family: monospace; }
+    .overlay-caret { position: absolute; inset: 12.5% auto auto 50%; width: 2px; height: 20px; background: #4488ff; }
+</style>

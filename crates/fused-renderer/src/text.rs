@@ -1,6 +1,6 @@
 use parley::{
-    Alignment, AlignmentOptions, FontContext, FontFamily, FontWeight, Layout, LayoutContext,
-    LineHeight, PositionedLayoutItem, StyleProperty, TextWrapMode,
+    Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, Layout,
+    LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty, TextWrapMode,
 };
 use std::borrow::Cow;
 use vello::{
@@ -15,6 +15,7 @@ pub struct TextFace {
     pub size: f32,
     /// CSS `font-weight`: 100 through 900.
     pub weight: f32,
+    pub italic: bool,
     /// CSS `font-family` list, e.g. `"Segoe UI", sans-serif`.
     pub family: Option<String>,
     /// CSS `line-height`.
@@ -32,6 +33,7 @@ impl TextFace {
         Self {
             size,
             weight: 400.,
+            italic: false,
             family: None,
             line_height: None,
             letter_spacing: 0.,
@@ -58,6 +60,11 @@ fn properties(face: &TextFace) -> Vec<StyleProperty<'static, [u8; 4]>> {
         StyleProperty::OverflowWrap(parley::OverflowWrap::Anywhere),
         StyleProperty::FontFamily(family),
         StyleProperty::FontWeight(FontWeight::new(face.weight)),
+        StyleProperty::FontStyle(if face.italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        }),
         StyleProperty::Underline(face.underline),
         StyleProperty::Strikethrough(face.strikethrough),
     ];
@@ -149,6 +156,7 @@ pub(crate) fn draw_layout(
                 .draw_glyphs(run.font())
                 .font_size(run.font_size())
                 .normalized_coords(&coords)
+                .glyph_transform(run.synthesis().skew().map(slant))
                 .transform(transform)
                 .brush(color)
                 .draw(
@@ -186,5 +194,23 @@ pub(crate) fn draw_layout(
                 );
             }
         }
+    }
+}
+
+/// Slant for a font without an italic face. It applies to glyph outlines,
+/// whose y axis points up, so a positive skew leans the top to the right.
+fn slant(degrees: f32) -> Affine {
+    Affine::skew(f64::from(degrees).to_radians().tan(), 0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_italic_leans_right() {
+        let top = slant(14.) * vello::kurbo::Point::new(0., 10.);
+        assert!(top.x > 2. && top.x < 3.);
+        assert_eq!(top.y, 10.);
     }
 }

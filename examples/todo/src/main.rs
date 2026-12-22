@@ -88,6 +88,7 @@ mod tests {
             key,
             text: text.map(str::to_owned),
             modifiers: Modifiers::default(),
+            physical_ascii: None,
             repeat: false,
         });
         ui.prepare().unwrap();

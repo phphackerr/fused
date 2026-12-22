@@ -18,6 +18,37 @@ Updates run synchronously on the UI thread. The runtime invalidates dependent me
 
 Run `cargo test --workspace --all-features --all-targets --locked` to include the counter interaction test.
 
+## Reactive positioning
+
+Fused supports relative and absolute positioning. Insets resolve against the immediate layout parent in pixels or percentages. An absolute element does not take up space in the parent's flex layout.
+
+Use `style:top={y}`, `style:right={right}`, `style:bottom={bottom}` or `style:left={x}` on a built-in element to bind an inset to a Rust `f32` expression in logical pixels. The binding overrides that side of the stylesheet. Other sides keep their CSS values.
+
+```svelte
+<script>
+    let x = state(16_f32);
+</script>
+
+<div class="surface">
+    <div class="caret" style:left={x}></div>
+</div>
+
+<style>
+    .surface { width: 280px; height: 80px; }
+    .caret { position: absolute; top: 8px; width: 2px; height: 20px; background: #4488ff; }
+</style>
+```
+
+A changed inset schedules a redraw before the next frame. An absolute, fixed-size decoration inside a clipped container can update its top and left pixel insets without a layout pass. Insets that can affect layout or scroll extents still trigger layout. The retained node moves in place, and an unmounted branch releases its subscriptions.
+
+Text in a box with explicit pixel width and height is reshaped at its allocated width when the text changes. Text with an intrinsic dimension still triggers layout so that wrapping and neighboring elements can respond to the new size.
+
+`style:width={width}` and `style:height={height}` accept logical pixels. They update layout while preserving the element's identity. `style:color={rgb}` on text and `style:background-color={rgb}` on containers or text accept packed `u32` RGB values. Color changes request a redraw and reuse the existing text layout.
+
+The compiled editor-row fixture in `tests/handlers/src/App.fused` uses a keyed list for highlighted text and a positioned element for the selection. Its integration test changes both the width of the selection and the color of a text segment while preserving their retained nodes.
+
+Text elements also accept `style:font-weight={weight}` and `style:text-decoration={(underline, strikethrough)}`. These bindings let a terminal group adjacent cells with the same text style and update an existing run when its attributes change.
+
 ## Text measurement and scrolling
 
 Run `cargo run -p fused-reader` and resize the window. The [article](examples/reader/src/App.fused) keeps its heading outside the scrolling panel.
@@ -119,6 +150,7 @@ The crate in [tests/handlers](tests/handlers/src/App.fused) compiles and clicks 
 
 ## Keyboard, focus, and text input
 
+
 Run `cargo run -p fused-todo` to try the [to-do list](examples/todo/src/App.fused).
 
 Buttons and inputs receive focus in tree order with Tab and Shift+Tab, or with a click. Moving focus scrolls enclosing viewports to show the control. Enter and Space press a focused button, and Space toggles a checkbox. A focused control that becomes disabled ignores keys but keeps its place, so Tab continues from it. Buttons show a focus ring only after keyboard navigation, and inputs always show one. Rust code can read `Ui::focused` and call `Ui::set_focus`.
@@ -130,6 +162,14 @@ A text area keeps line breaks and stores them as `\n`. Up, Down, Home, and End f
 In both elements, edits write to the bound signal immediately, and any other write to the signal replaces the text and moves the caret to the end. Ctrl shortcuts use the key position when the active layout is not Latin. Ctrl+Z undoes a word, a run of deletions, or a paste at a time and restores the selection. Ctrl+Y or Ctrl+Shift+Z repeats it. The history ends when the application replaces the text. Steps older than the last 200, or beyond 4 MB of text, are dropped. Password fields are not implemented.
 
 The window host converts winit events into `KeyEvent` and `ImeEvent`, so tests drive the same `Application::key` and `Application::ime` methods. `Ui::with_clipboard` replaces the system clipboard. While an input has focus, `Application::next_frame` schedules a redraw for the blinking caret. Otherwise the event loop sleeps until the next event.
+
+### Input for embedded widgets
+
+Build a widget with the public `Application` callbacks, then mount it with `Element::widget(view, size)`. The host delivers keyboard presses and repeats through `key` and releases through `key_up`. Both callbacks return whether a redraw is needed. The events use Fused types and do not depend on a specific window backend.
+
+`KeyEvent::key` carries the logical key. Use `printable_text()` for typed text and `shortcut_char()` for character shortcuts. The shortcut helper uses the physical ASCII key position for non-Latin layouts. `Modifiers` exposes the raw Ctrl, Alt, Shift, and Super states as well as the platform's command and word-navigation modifiers. IME composition and commit arrive separately through `ime`.
+
+The focused widget receives Tab so editors can indent and terminals can complete commands. Ctrl+Tab cycles focus, and Ctrl+Shift+Tab cycles it in reverse. `SystemClipboard`, `TextFace` and `Typesetter` are available through the Fused prelude.
 
 ## Design principles
 

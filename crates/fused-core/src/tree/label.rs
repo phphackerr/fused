@@ -11,6 +11,7 @@ pub(super) struct Label {
     color: u32,
     shaped: Option<Text>,
     width: Option<f32>,
+    allocated_width: Option<f32>,
 }
 
 impl Label {
@@ -24,6 +25,7 @@ impl Label {
             color,
             shaped: None,
             width: None,
+            allocated_width: None,
         }
     }
 
@@ -62,6 +64,23 @@ impl Label {
         }
         (text.width().ceil(), text.height().ceil())
     }
+    pub fn has_allocation(&self) -> bool {
+        self.allocated_width.is_some()
+    }
+
+    pub fn set_allocation(&mut self, fonts: &mut Typesetter, width: f32) {
+        self.allocated_width = Some(width);
+        self.measure(fonts, Some(width));
+    }
+
+    pub fn refresh_text(&mut self, fonts: &mut Typesetter) {
+        if self.shaped.is_none()
+            && let Some(width) = self.allocated_width
+        {
+            self.measure(fonts, Some(width));
+        }
+    }
+
     pub fn draw(&self, canvas: &mut Canvas, area: Rect, color: Option<u32>) {
         if let Some(text) = &self.shaped {
             canvas.draw_text(

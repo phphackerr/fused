@@ -112,7 +112,7 @@ impl Element {
     }
 
     /// Topmost visible control under a point.
-    fn control_at(&self, point: (f32, f32)) -> Option<&Element> {
+    pub(super) fn control_at(&self, point: (f32, f32)) -> Option<&Element> {
         if self.hidden() || self.scroll.clips() && !self.bounds.contains(point) {
             return None;
         }
@@ -151,7 +151,16 @@ impl Ui {
             self.edit(Edit::ClearCompose);
             self.focus.selecting = false;
         }
+        let changed = self.focus.id != id;
         self.focus.id = id;
+        if changed
+            && self.focus.active
+            && let Some(widget) = id
+                .and_then(|id| self.root.find(id))
+                .and_then(|node| node.widget.as_ref())
+        {
+            widget.borrow_mut().window_focus(true);
+        }
         self.focus.since = Instant::now();
         if let Some(id) = id {
             self.root.reveal(id, false);
@@ -243,11 +252,13 @@ impl Ui {
     }
 
     pub(super) fn press_key(&mut self, event: KeyEvent) -> bool {
+        let shortcut = event.shortcut_char();
         let KeyEvent {
             key,
             text,
             modifiers,
             repeat,
+            ..
         } = event;
         let tab = key == Key::Tab;
         let Some(node) = self.focus.id.and_then(|id| self.root.find_mut(id)) else {
@@ -317,12 +328,12 @@ impl Ui {
             _ => {}
         }
         if modifiers.command {
-            let Key::Character(letter) = key else {
+            let Some(letter) = shortcut else {
                 return false;
             };
-            return match letter.as_str() {
-                "z" | "y" => {
-                    let redo = letter == "y" || modifiers.shift;
+            return match letter {
+                'z' | 'y' => {
+                    let redo = letter == 'y' || modifiers.shift;
                     let changed = field.undo(&mut self.fonts, redo);
                     if changed {
                         node.show_caret();
@@ -333,16 +344,16 @@ impl Ui {
                     }
                     changed
                 }
-                "a" => self.edit(Edit::SelectAll),
-                "c" | "x" => {
+                'a' => self.edit(Edit::SelectAll),
+                'c' | 'x' => {
                     let Some(selected) = field.selected() else {
                         return false;
                     };
                     self.clipboard.write(selected)
-                        && letter == "x"
+                        && letter == 'x'
                         && self.type_text(Edit::Insert(""))
                 }
-                "v" => match self.clipboard.read() {
+                'v' => match self.clipboard.read() {
                     Some(text) => self.type_text(Edit::Insert(&text)),
                     None => false,
                 },
@@ -505,6 +516,7 @@ impl Ui {
         }
         match self.pointer_position.and_then(|p| self.root.control_at(p)) {
             Some(node) if node.button.is_some() => Cursor::Pointer,
+            Some(node) if node.widget.is_some() => node.widget.as_ref().unwrap().borrow().cursor(),
             Some(node)
                 if self
                     .pointer_position

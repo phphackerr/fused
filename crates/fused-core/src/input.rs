@@ -8,6 +8,12 @@ pub enum PointerEvent {
     Cancel,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondaryButton {
+    Right,
+    Middle,
+}
+
 #[derive(Default, Debug)]
 pub struct ButtonState {
     pointer: Option<(f32, f32)>,

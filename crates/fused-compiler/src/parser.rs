@@ -8,6 +8,10 @@ pub struct Component<'a> {
 }
 
 pub struct Node<'a> {
+    pub font: [Option<&'a str>; 6],
+    pub dimensions: [Option<&'a str>; 2],
+    pub colors: [Option<&'a str>; 2],
+    pub inset: [Option<&'a str>; 4],
     pub props: Vec<(&'a str, &'a str, bool)>,
     pub directive: Option<&'a str>,
     pub offset: usize,
@@ -41,6 +45,10 @@ const TEXT: &str = "#text";
 impl<'a> Node<'a> {
     fn new(tag: &'a str, offset: usize) -> Self {
         Self {
+            inset: [None; 4],
+            dimensions: [None; 2],
+            font: [None; 6],
+            colors: [None; 2],
             props: vec![],
             directive: None,
             offset,
@@ -279,6 +287,7 @@ impl<'a> Cursor<'a> {
                 break;
             }
             let at = self.pos;
+            let inline_style = self.take("style:");
             let bind = (custom || matches!(tag, "input" | "textarea")) && self.take("bind:");
             let name = self.name()?;
             self.skip();
@@ -292,6 +301,43 @@ impl<'a> Cursor<'a> {
             }
             self.expect("=")?;
             self.skip();
+            if inline_style {
+                let binding = match name {
+                    "top" => &mut node.inset[0],
+                    "right" => &mut node.inset[1],
+                    "bottom" => &mut node.inset[2],
+                    "left" => &mut node.inset[3],
+                    "font-family" if matches!(tag, "p" | "span" | "h1") => &mut node.font[0],
+                    "font-size" if matches!(tag, "p" | "span" | "h1") => &mut node.font[1],
+                    "line-height" if matches!(tag, "p" | "span" | "h1") => &mut node.font[2],
+                    "font-weight" if matches!(tag, "p" | "span" | "h1") => &mut node.font[3],
+                    "font-style" if matches!(tag, "p" | "span" | "h1") => &mut node.font[5],
+                    "text-decoration" if matches!(tag, "p" | "span" | "h1") => &mut node.font[4],
+                    "width" => &mut node.dimensions[0],
+                    "height" => &mut node.dimensions[1],
+                    "color" if matches!(tag, "p" | "span" | "h1") => &mut node.colors[0],
+                    "background" | "background-color"
+                        if matches!(tag, "div" | "p" | "span" | "h1") =>
+                    {
+                        &mut node.colors[1]
+                    }
+                    _ => {
+                        return Err(Error::at(
+                            at,
+                            format!("unsupported style:{name} on <{tag}>"),
+                        ));
+                    }
+                };
+                if custom || binding.is_some() {
+                    return Err(Error::at(
+                        at,
+                        "style binding requires a built-in element and must be unique",
+                    ));
+                }
+                self.expect("{")?;
+                *binding = Some(self.rust(false)?.trim());
+                continue;
+            }
             if custom {
                 if node.props.iter().any(|(n, _, _)| *n == name)
                     || syn::parse_str::<syn::Ident>(name).is_err()

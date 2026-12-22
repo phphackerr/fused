@@ -267,3 +267,109 @@ fn margin_minmax_align_self_and_wrap_compose() {
     let kids = ui.root().children();
     assert_eq!(kids[1].bounds().y, kids[0].bounds().y + 20. + 15.);
 }
+
+#[test]
+fn reactive_inset_requests_redraw_and_unsubscribes_on_removal() {
+    let offset = Signal::new(2_f32);
+    let visible = Signal::new(true);
+    let show = visible.clone();
+    let source = offset.clone();
+    let target = Element::when(
+        move || show.get(),
+        move || {
+            let source = source.clone();
+            Element::label("Caret", 16., 0, (2., 20.))
+                .bound_inset(true, move || [Auto, Auto, Auto, Px(source.get())])
+        },
+    );
+    let mut ui = Ui::new(target, 0);
+    let redraws = Rc::new(Cell::new(0));
+    let sink = redraws.clone();
+    ui.on_redraw_ready(Rc::new(move || sink.set(sink.get() + 1)));
+    ui.layout((300., 200.)).unwrap();
+    let before = redraws.get();
+    offset.set(7.);
+    assert_eq!(redraws.get(), before + 1);
+    ui.prepare().unwrap();
+    visible.set(false);
+    ui.prepare().unwrap();
+    let before = redraws.get();
+    offset.set(12.);
+    assert_eq!(redraws.get(), before);
+}
+
+struct LayoutProbe(Rc<Cell<usize>>);
+
+impl Application for LayoutProbe {
+    fn layout(&mut self, _: (f32, f32)) -> Result<(), fused_core::WindowError> {
+        self.0.set(self.0.get() + 1);
+        Ok(())
+    }
+
+    fn draw(&mut self, _: &mut fused_core::Canvas) {}
+
+    fn pointer(&mut self, _: fused_core::PointerEvent) -> bool {
+        false
+    }
+}
+
+#[test]
+fn fixed_text_and_clipped_caret_update_without_laying_out_the_tree() {
+    let value = Signal::new("a".to_owned());
+    let text_source = value.clone();
+    let label = Element::bound_text(move || text_source.get(), 16., 0, (120., 24.));
+    let offset = Signal::new(10_f32);
+    let x = offset.clone();
+    let cursor = Element::column([], 0.)
+        .dimensions(Px(2.), Px(20.))
+        .bound_inset(true, move || [Px(0.), Auto, Auto, Px(x.get())]);
+    let panel = Element::column([label, cursor], 0.)
+        .dimensions(Px(180.), Px(48.))
+        .overflow(Overflow::Clip, Overflow::Clip);
+    let layouts = Rc::new(Cell::new(0));
+    let probe = Element::widget(LayoutProbe(layouts.clone()), (20., 20.));
+    let mut ui = Ui::new(Element::row([panel, probe], 4.), 0);
+    ui.layout((400., 200.)).unwrap();
+    let panel = &ui.root().children()[0];
+    let label_bounds = panel.children()[0].bounds();
+    let cursor_id = panel.children()[1].id();
+    let initial_x = panel.children()[1].bounds().x;
+    let initial_layouts = layouts.get();
+
+    for step in 1..=32 {
+        value.set("x".repeat(step));
+        offset.set(10. + step as f32);
+        ui.prepare().unwrap();
+
+        let children = ui.root().children()[0].children();
+        assert_eq!(children[0].bounds(), label_bounds);
+        assert!(children[0].line_count().unwrap() > 0);
+        assert_eq!(children[0].text().unwrap().len(), step);
+        assert_eq!(children[1].id(), cursor_id);
+        assert_eq!(children[1].bounds().x, initial_x + step as f32);
+    }
+    assert_eq!(layouts.get(), initial_layouts);
+}
+
+#[test]
+fn moving_an_overlay_in_scrollable_content_updates_the_scroll_extent() {
+    let offset = Signal::new(10_f32);
+    let x = offset.clone();
+    let cursor = Element::column([], 0.)
+        .dimensions(Px(4.), Px(20.))
+        .bound_inset(true, move || [Px(0.), Auto, Auto, Px(x.get())]);
+    let panel = Element::column([cursor], 0.)
+        .dimensions(Px(100.), Px(48.))
+        .overflow(Overflow::Auto, Overflow::Clip);
+    let layouts = Rc::new(Cell::new(0));
+    let probe = Element::widget(LayoutProbe(layouts.clone()), (20., 20.));
+    let mut ui = Ui::new(Element::row([panel, probe], 4.), 0);
+    ui.layout((400., 200.)).unwrap();
+    let initial_layouts = layouts.get();
+    offset.set(180.);
+    ui.prepare().unwrap();
+    assert_eq!(layouts.get(), initial_layouts + 1);
+    let panel = &ui.root().children()[0];
+    assert_eq!(panel.children()[0].bounds().x - panel.bounds().x, 180.);
+    assert_eq!(panel.scroll_limit().0, 84.);
+}

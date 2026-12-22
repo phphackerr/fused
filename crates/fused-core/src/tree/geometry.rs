@@ -126,9 +126,117 @@ fn measure_image(
 
 impl Element {
     pub(super) fn needs_measure(&self) -> bool {
+        self.needs_layout_with_clip(false)
+    }
+
+    fn needs_layout_with_clip(&self, clipped: bool) -> bool {
+        if self.hidden() {
+            return false;
+        }
+        if self
+            .dimension_binding
+            .as_ref()
+            .is_some_and(|binding| binding.dirty())
+        {
+            return true;
+        }
+        if self
+            .inset_binding
+            .as_ref()
+            .is_some_and(|binding| binding.dirty())
+            && self.overlay_delta(clipped).is_none()
+        {
+            return true;
+        }
         match &self.content {
-            Content::Label { label, .. } => label.borrow().line_count().is_none(),
-            _ => self.children().iter().any(Self::needs_measure),
+            Content::Label { label, .. } => {
+                let label = label.borrow();
+                label.line_count().is_none() && (!self.fixed_box() || !label.has_allocation())
+            }
+            _ => {
+                let clipped = self.clips_overlay_children(clipped);
+                self.children()
+                    .iter()
+                    .any(|child| child.needs_layout_with_clip(clipped))
+            }
+        }
+    }
+
+    fn fixed_box(&self) -> bool {
+        let [width, height] = self
+            .dimension_binding
+            .as_ref()
+            .map_or([None; 2], |binding| binding.value());
+        matches!(width.unwrap_or(self.width), Length::Px(_))
+            && matches!(height.unwrap_or(self.height), Length::Px(_))
+            && (self.positioned.is_some_and(|(absolute, _)| absolute)
+                || (self.shrink.unwrap_or(0.) == 0. && self.basis.is_none()))
+    }
+
+    fn clips_overlay_children(&self, inherited: bool) -> bool {
+        match (self.scroll.x, self.scroll.y) {
+            (Overflow::Clip, Overflow::Clip) => true,
+            (Overflow::Auto | Overflow::Scroll, _) | (_, Overflow::Auto | Overflow::Scroll) => {
+                false
+            }
+            _ => inherited,
+        }
+    }
+
+    /// Absolute, fixed-size decorations can move without affecting flow or the
+    /// scroll extent. A clip ancestor and explicit pixel insets bound this case.
+    fn overlay_delta(&self, clipped: bool) -> Option<(f32, f32)> {
+        if !clipped
+            || !self.fixed_box()
+            || !self.positioned.is_some_and(|(absolute, _)| absolute)
+            || self.button.is_some()
+            || self.widget.is_some()
+            || !self.children().is_empty()
+            || !matches!(self.content, Content::Label { .. } | Content::Flex { .. })
+        {
+            return None;
+        }
+        let binding = self
+            .inset_binding
+            .as_ref()
+            .filter(|binding| binding.dirty())?;
+        let [
+            Length::Px(old_y),
+            Length::Auto,
+            Length::Auto,
+            Length::Px(old_x),
+        ] = binding.applied()?
+        else {
+            return None;
+        };
+        let [Length::Px(y), Length::Auto, Length::Auto, Length::Px(x)] = binding.value() else {
+            return None;
+        };
+        let (dx, dy) = (x - old_x, y - old_y);
+        (dx.is_finite() && dy.is_finite()).then_some((dx, dy))
+    }
+
+    pub(super) fn refresh_text_and_overlays(&mut self, fonts: &mut Typesetter, clipped: bool) {
+        if self.hidden() {
+            return;
+        }
+        if let Some((dx, dy)) = self.overlay_delta(clipped) {
+            self.bounds.x += dx;
+            self.bounds.y += dy;
+            if let Some(binding) = &self.inset_binding {
+                binding.consume();
+            }
+        }
+        let fixed = self.fixed_box();
+        let clipped = self.clips_overlay_children(clipped);
+        match &mut self.content {
+            Content::Label { label, .. } if fixed => label.borrow_mut().refresh_text(fonts),
+            Content::Flex { children, .. } => {
+                for child in children {
+                    child.refresh_text_and_overlays(fonts, clipped);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -193,11 +301,33 @@ impl Element {
         parent_row: bool,
     ) -> Result<taffy::NodeId, taffy::TaffyError> {
         let margin = self.margin;
+        let (absolute, inset) = self.positioned.unwrap_or((false, [Length::Auto; 4]));
+        let [top, right, bottom, left] = self
+            .inset_binding
+            .as_ref()
+            .map_or(inset, |binding| binding.consume());
         let border = self.border_widths();
+        let [width, height] = self
+            .dimension_binding
+            .as_ref()
+            .map_or([None; 2], |binding| binding.consume());
+        let (resolved_width, resolved_height) =
+            (width.unwrap_or(self.width), height.unwrap_or(self.height));
         let mut style = Style {
+            position: if absolute {
+                taffy::style::Position::Absolute
+            } else {
+                taffy::style::Position::Relative
+            },
+            inset: taffy::geometry::Rect {
+                top: margin_side(top),
+                right: margin_side(right),
+                bottom: margin_side(bottom),
+                left: margin_side(left),
+            },
             size: Size {
-                width: dimension(self.width),
-                height: dimension(self.height),
+                width: dimension(resolved_width),
+                height: dimension(resolved_height),
             },
             min_size: Size {
                 width: min_side(self.min_size.0),
@@ -221,7 +351,7 @@ impl Element {
             },
             flex_shrink: self
                 .shrink
-                .unwrap_or(if parent_row && self.width == Length::Auto {
+                .unwrap_or(if parent_row && resolved_width == Length::Auto {
                     1.
                 } else {
                     0.
@@ -236,10 +366,11 @@ impl Element {
         if let Some(align) = self.align_self {
             style.align_self = Some(align_self(align));
         }
-        if self.width == Length::Auto && self.max_size.0 == Length::Auto {
+        if resolved_width == Length::Auto && self.max_size.0 == Length::Auto {
             style.max_size.width = percent(1_f32)
         }
-        if self.height == Length::Auto && self.max_size.1 == Length::Auto && self.scroll.clips() {
+        if resolved_height == Length::Auto && self.max_size.1 == Length::Auto && self.scroll.clips()
+        {
             style.max_size.height = percent(1_f32)
         }
         if self.hidden() {
@@ -262,10 +393,10 @@ impl Element {
             }
             Content::Input(field) => {
                 let (width, height) = field.natural();
-                if self.width == Length::Auto {
+                if resolved_width == Length::Auto {
                     style.size.width = length(width)
                 }
-                if self.height == Length::Auto {
+                if resolved_height == Length::Auto {
                     style.size.height = length(height)
                 }
                 tree.new_leaf_with_context(style, Leaf::Fixed(width, height))
@@ -274,7 +405,7 @@ impl Element {
                 let (width, height) = picture.size;
                 // A height limit also limits the width of a scaled image.
                 if let (Length::Auto, Length::Auto, Length::Px(limit)) =
-                    (self.width, self.height, self.max_size.1)
+                    (resolved_width, resolved_height, self.max_size.1)
                 {
                     let limit = limit.max(0.) * width / height;
                     match self.max_size.0 {
@@ -287,10 +418,10 @@ impl Element {
             }
             Content::Check(_) => {
                 let (width, height) = super::control::NATURAL;
-                if self.width == Length::Auto {
+                if resolved_width == Length::Auto {
                     style.size.width = length(width)
                 }
-                if self.height == Length::Auto {
+                if resolved_height == Length::Auto {
                     style.size.height = length(height)
                 }
                 tree.new_leaf_with_context(style, Leaf::Fixed(width, height))
@@ -383,7 +514,7 @@ impl Element {
         match &mut self.content {
             Content::Label { label, .. } => {
                 let width = layout.size.width - border[1] - border[3];
-                label.borrow_mut().measure(fonts, Some(width));
+                label.borrow_mut().set_allocation(fonts, width);
             }
             Content::Input(_) => self.wrap_field(fonts),
             Content::Flex {

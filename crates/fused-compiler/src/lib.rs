@@ -67,6 +67,25 @@ pub fn compile(path: impl AsRef<Path>) -> std::result::Result<(), Box<dyn std::e
     compile_file(path.as_ref(), None, &dir, &mut visited, &mut stack)
 }
 
+/// Compile a typed component for embedding in a Rust-owned view.
+/// Include `component_<Name>.rs` from OUT_DIR in the module that builds it.
+pub fn compile_view(path: impl AsRef<Path>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let path = path.as_ref();
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or("missing component name")?;
+    syn::parse_str::<syn::Ident>(name)?;
+    let dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo OUT_DIR")?);
+    compile_file(
+        path,
+        Some(name),
+        &dir,
+        &mut Default::default(),
+        &mut Vec::new(),
+    )
+}
+
 fn compile_file(
     path: &Path,
     name: Option<&str>,
@@ -122,7 +141,7 @@ fn compile_file(
         )?;
     }
     stack.pop();
-    if name.is_none() {
+    if stack.is_empty() {
         for child in visited
             .iter()
             .filter(|s| Some(s.as_str()) != path.file_stem().and_then(|s| s.to_str()))

@@ -8,7 +8,7 @@ pub trait Clipboard {
 /// Connects on first use and stays open, because some platforms drop the
 /// copied text together with the connection.
 #[derive(Default)]
-pub(crate) struct SystemClipboard(Option<arboard::Clipboard>);
+pub struct SystemClipboard(Option<arboard::Clipboard>);
 
 impl SystemClipboard {
     fn open(&mut self) -> Option<&mut arboard::Clipboard> {

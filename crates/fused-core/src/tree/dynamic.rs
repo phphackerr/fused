@@ -32,6 +32,18 @@ struct RowScope {
 
 impl RowScope {
     fn collect(&mut self, node: &Element) {
+        if let Some(watch) = &node.font_binding {
+            self.subscriptions.push(watch.downgrade());
+        }
+        if let Some(binding) = &node.color_binding {
+            self.subscriptions.push(binding.watch.downgrade());
+        }
+        if let Some(binding) = &node.dimension_binding {
+            self.subscriptions.push(binding.watch.downgrade());
+        }
+        if let Some(binding) = &node.inset_binding {
+            self.subscriptions.push(binding.watch.downgrade());
+        }
         if let Some(dynamic) = &node.dynamic {
             self.subscriptions.push(dynamic.watch.downgrade());
             self.nested.push(dynamic.scopes.clone());
