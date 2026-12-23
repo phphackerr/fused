@@ -692,7 +692,7 @@ impl Generator<'_> {
         if node.inset.iter().any(Option::is_some) {
             let mut reads = Reads::new(&self.bindings);
             let mut sides = Vec::with_capacity(4);
-            for (dynamic, fallback) in node.inset.into_iter().zip(style.inset.resolve()) {
+            for (dynamic, fallback) in node.inset.into_iter().zip(style.inset.resolve(Length::Auto)) {
                 if let Some(raw) = dynamic {
                     let mut expr = syn::parse_str(raw).map_err(|e| {
                         Error::at(self.offset(raw), format!("invalid inset expression: {e}"))
@@ -708,7 +708,7 @@ impl Generator<'_> {
             code = quote!(#code.bound_inset(#absolute,{#captures move||[#(#sides),*]}));
         } else if style.absolute.is_some() || style.inset.any() {
             let absolute = style.absolute.unwrap_or(false);
-            let inset = style.inset.resolve().map(length);
+            let inset = style.inset.resolve(Length::Auto).map(length);
             code = quote!(#code.positioned(#absolute,[#(#inset),*]));
         }
         for (expressions, method, pixels) in [
@@ -739,7 +739,7 @@ impl Generator<'_> {
             code = quote!(#code.#method({#captures move || [#(#values),*]}));
         }
         if style.margin.any() {
-            let margin = style.margin.resolve().map(length);
+            let margin = style.margin.resolve(Length::Px(0.)).map(length);
             code = quote!(#code.margin(#(#margin),*));
         }
         if style.min_width.is_some() || style.min_height.is_some() {

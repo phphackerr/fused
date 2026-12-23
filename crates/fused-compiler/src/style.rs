@@ -95,15 +95,15 @@ impl Margin {
             left: over.left.or(self.left),
         }
     }
-    /// Resolved sides in CSS order: top, right, bottom, left.
-    /// A side without a rule is zero, not `auto`, which would absorb free space.
-    pub fn resolve(self) -> [Length; 4] {
-        let zero = Length::Px(0.);
+    /// Resolved sides in CSS order: top, right, bottom, left, where sides without a rule
+    /// are `unset`. That is zero for margins, as `auto` would absorb free space, and `auto`
+    /// for insets, as zero would stretch the element.
+    pub fn resolve(self, unset: Length) -> [Length; 4] {
         [
-            self.top.unwrap_or(zero),
-            self.right.unwrap_or(zero),
-            self.bottom.unwrap_or(zero),
-            self.left.unwrap_or(zero),
+            self.top.unwrap_or(unset),
+            self.right.unwrap_or(unset),
+            self.bottom.unwrap_or(unset),
+            self.left.unwrap_or(unset),
         ]
     }
 }

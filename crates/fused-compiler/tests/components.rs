@@ -339,6 +339,15 @@ fn a_margin_on_one_side_leaves_the_others_at_zero() {
 }
 
 #[test]
+fn a_place_on_one_side_does_not_stretch_the_element() {
+    let source = "<p>hi</p><style>p { position: absolute; left: 0; bottom: 4px; }</style>";
+    let code = compile_source(source).unwrap().rust.replace(' ', "");
+    let (_, rest) = code.split_once(".positioned(true,[").unwrap();
+    let sides = rest.replace("::fused::prelude::Length::", "");
+    assert!(sides.starts_with("Auto,Auto,Px(4f32),Px(0f32)]"), "{sides}");
+}
+
+#[test]
 fn css_box_text_and_border_properties_compile() {
     let source = r#"<div class="box"><p class="t">hi</p><span class="x">yo</span></div>
     <style>
