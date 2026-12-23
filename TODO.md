@@ -42,5 +42,5 @@ These live in the `fused-editor` and `fused-terminal` repositories.
 
 ## Release
 
-- [ ] Application icon and installers
+- [ ] Installers, and an icon for the executable. The window has one through `WindowOptions`.
 - [ ] Publish usable crates instead of the 0.0.1 placeholders, then shorten the install command to `cargo install fused-cli`

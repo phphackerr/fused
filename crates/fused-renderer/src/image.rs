@@ -58,6 +58,21 @@ impl Image {
         }
     }
 
+    /// Colors with separate alpha as RGBA bytes, with the width and height.
+    /// Picks the smallest copy that covers a square of `side` pixels.
+    pub fn pixels(&self, side: u32) -> (Vec<u8>, u32, u32) {
+        let level = self.level(side.into(), side.into());
+        let mut pixels = level.data.data().to_vec();
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                let color = (u32::from(*channel) * 255 + alpha / 2).checked_div(alpha);
+                *channel = color.unwrap_or(0).min(255) as u8;
+            }
+        }
+        (pixels, level.width, level.height)
+    }
+
     /// The smallest copy that still covers a size in physical pixels.
     pub(crate) fn level(&self, width: f64, height: f64) -> &ImageData {
         let covers = |level: &&ImageData| {
@@ -118,6 +133,11 @@ mod tests {
             image.0[1].data.data(),
             [128, 0, 0, 128, 0, 0, 255, 255],
             "green is invisible and must not bleed"
+        );
+        assert_eq!(
+            image.pixels(1),
+            (vec![85, 0, 170, 192], 1, 1),
+            "colors are separate from alpha again"
         );
         assert_eq!(image.level(2., 1.).width, 2);
         assert_eq!(image.level(2.5, 1.).width, 3);

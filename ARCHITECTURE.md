@@ -173,6 +173,8 @@ A text area keeps line breaks and stores them as `\n`. Up, Down, Home, and End f
 
 In both elements, edits write to the bound signal immediately, and any other write to the signal replaces the text and moves the caret to the end. Ctrl shortcuts use the key position when the active layout is not Latin. Ctrl+Z undoes a word, a run of deletions, or a paste at a time and restores the selection. Ctrl+Y or Ctrl+Shift+Z repeats it. The history ends when the application replaces the text. Steps older than the last 200, or beyond 4 MB of text, are dropped. Password fields are not implemented.
 
+`run_with` takes `WindowOptions` with an icon, a minimum size, and a dark or light title bar. A handler can call `close_window()`, `hide_window()`, and `show_window()`. A hidden application keeps running and receives the results of `spawn`, so it can wait for another program and come back. Calling `hide_window()` in `init` opens the window hidden.
+
 The window host converts winit events into `KeyEvent` and `ImeEvent`, so tests drive the same `Application::key` and `Application::ime` methods. `Ui::with_clipboard` replaces the system clipboard. While an input has focus, `Application::next_frame` schedules a redraw for the blinking caret. Otherwise the event loop sleeps until the next event.
 
 ### Input for embedded widgets

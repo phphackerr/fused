@@ -2,15 +2,15 @@ use crate::{
     ImeEvent, KeyEvent, Modifiers, PointerEvent, SecondaryButton,
     keyboard::{modifiers, translate},
 };
-use fused_renderer::{Canvas, Rect, RenderError, Renderer, TextRendering};
-use std::{sync::Arc, time::Instant};
+use fused_renderer::{Canvas, Image, Rect, RenderError, Renderer, TextRendering};
+use std::{cell::RefCell, sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
     event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::ModifiersState,
-    window::{CursorIcon, Window, WindowId},
+    window::{CursorIcon, Icon, Theme, Window, WindowAttributes, WindowId},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -108,11 +108,66 @@ pub trait Application {
     }
 }
 
+/// How a window looks when it opens. Sizes are in logical pixels.
+#[derive(Clone)]
+pub struct WindowOptions {
+    pub title: String,
+    pub size: (u32, u32),
+    pub min_size: Option<(u32, u32)>,
+    /// Shown in the title bar and the taskbar where the system has them.
+    pub icon: Option<Image>,
+    /// Whether the title bar is dark. `None` follows the system.
+    pub dark: Option<bool>,
+}
+
+impl WindowOptions {
+    pub fn new(title: impl Into<String>, size: (u32, u32)) -> Self {
+        Self {
+            title: title.into(),
+            size,
+            min_size: None,
+            icon: None,
+            dark: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Command {
+    Close,
+    Show,
+    Hide,
+}
+
+thread_local! {
+    static COMMANDS: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
+}
+
+fn command(command: Command) {
+    COMMANDS.with_borrow_mut(|commands| commands.push(command));
+}
+
+/// Close the window and return from [`run`] after the current event.
+pub fn close_window() {
+    command(Command::Close)
+}
+
+/// Remove the window from the screen and the taskbar. The application keeps
+/// running and receives the results of [`spawn`](crate::spawn). Called before
+/// the window opens, for example in `init`, it opens hidden.
+pub fn hide_window() {
+    command(Command::Hide)
+}
+
+/// Show a hidden or minimized window and give it the keyboard.
+pub fn show_window() {
+    command(Command::Show)
+}
+
 struct Host<A> {
     app: A,
-    title: String,
+    options: WindowOptions,
     displayed_title: Option<String>,
-    initial: LogicalSize<f64>,
     active: Option<(Arc<Window>, Renderer)>,
     canvas: Canvas,
     modifiers: ModifiersState,
@@ -121,16 +176,21 @@ struct Host<A> {
     error: Option<WindowError>,
 }
 
+/// Open a window and run until it closes.
 pub fn run(
     title: impl Into<String>,
     size: (u32, u32),
     app: impl Application,
 ) -> Result<(), WindowError> {
+    run_with(WindowOptions::new(title, size), app)
+}
+
+/// Like [`run`], with a choice of icon, minimum size and title bar.
+pub fn run_with(options: WindowOptions, app: impl Application) -> Result<(), WindowError> {
     let mut host = Host {
         app,
-        title: title.into(),
+        options,
         displayed_title: None,
-        initial: LogicalSize::new(size.0 as f64, size.1 as f64),
         active: None,
         canvas: Canvas::default(),
         modifiers: ModifiersState::empty(),
@@ -148,6 +208,20 @@ pub fn run(
     host.error.map_or(Ok(()), Err)
 }
 
+/// The title bar takes a small icon. The taskbar on Windows has its own.
+fn with_icon(attributes: WindowAttributes, image: &Image) -> WindowAttributes {
+    let icon = |side| {
+        let (pixels, width, height) = image.pixels(side);
+        Icon::from_rgba(pixels, width, height).ok()
+    };
+    #[cfg(windows)]
+    let attributes = {
+        use winit::platform::windows::WindowAttributesExtWindows;
+        attributes.with_taskbar_icon(icon(64))
+    };
+    attributes.with_window_icon(icon(if cfg!(windows) { 32 } else { 128 }))
+}
+
 fn layout(app: &mut impl Application, window: &Window) -> Result<(), WindowError> {
     let size = window.inner_size().to_logical::<f32>(window.scale_factor());
     if size.width > 0. && size.height > 0. {
@@ -159,10 +233,22 @@ fn layout(app: &mut impl Application, window: &Window) -> Result<(), WindowError
 
 impl<A: Application> Host<A> {
     fn open(&mut self, events: &ActiveEventLoop) -> Result<(), WindowError> {
-        let attributes = Window::default_attributes()
-            .with_title(&self.title)
-            .with_inner_size(self.initial)
+        let options = &self.options;
+        let mut attributes = Window::default_attributes()
+            .with_title(&options.title)
+            .with_inner_size(LogicalSize::new(options.size.0, options.size.1))
+            .with_theme(
+                options
+                    .dark
+                    .map(|dark| if dark { Theme::Dark } else { Theme::Light }),
+            )
             .with_visible(false);
+        if let Some((width, height)) = options.min_size {
+            attributes = attributes.with_min_inner_size(LogicalSize::new(width, height));
+        }
+        if let Some(image) = &options.icon {
+            attributes = with_icon(attributes, image);
+        }
         let window = Arc::new(events.create_window(attributes)?);
         let size = window.inner_size();
         let renderer = Renderer::new(window.clone(), size.width, size.height)?;
@@ -174,10 +260,34 @@ impl<A: Application> Host<A> {
             }
         }));
         self.displayed_title = None;
-        window.set_visible(true);
+        // Commands given before the window existed decide how it opens.
+        let commands = COMMANDS.take();
+        if commands.contains(&Command::Close) {
+            events.exit();
+        }
+        let last = commands.iter().rev().find(|c| **c != Command::Close);
+        window.set_visible(last != Some(&Command::Hide));
         self.ime = None;
         self.active = Some((window, renderer));
         Ok(())
+    }
+
+    fn obey(&mut self, events: &ActiveEventLoop) {
+        let Some((window, _)) = &self.active else {
+            return;
+        };
+        for command in COMMANDS.take() {
+            match command {
+                Command::Close => events.exit(),
+                Command::Hide => window.set_visible(false),
+                Command::Show => {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.focus_window();
+                    window.request_redraw();
+                }
+            }
+        }
     }
 
     fn handle(
@@ -209,7 +319,7 @@ impl<A: Application> Host<A> {
                 self.app.prepare()?;
                 let title = self.app.window_title();
                 if title != self.displayed_title.as_deref() {
-                    window.set_title(title.unwrap_or(&self.title));
+                    window.set_title(title.unwrap_or(&self.options.title));
                     self.displayed_title = title.map(str::to_owned);
                 }
                 self.canvas
@@ -372,6 +482,7 @@ impl<A: Application> ApplicationHandler for Host<A> {
         }
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.obey(events);
         events.set_control_flow(match self.app.next_frame() {
             Some(time) if self.active.is_some() => ControlFlow::WaitUntil(time),
             _ => ControlFlow::Wait,

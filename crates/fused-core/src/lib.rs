@@ -8,7 +8,7 @@ mod window;
 
 pub use clipboard::{Clipboard, SystemClipboard};
 pub use fused_renderer::{
-    Alignment, Canvas, LineHeight, Rect, Text, TextBlending, TextRendering, TextSmoothing,
+    Alignment, Canvas, Image, LineHeight, Rect, Text, TextBlending, TextRendering, TextSmoothing,
 };
 pub use fused_style::{
     BorderEdge, Distribution, Leading, Length, ObjectFit, Overflow, Placement, TextAlign, Wrap,
@@ -17,7 +17,10 @@ pub use input::{ButtonState, PointerEvent, SecondaryButton};
 pub use keyboard::{ImeEvent, Key, KeyEvent, Modifiers};
 pub use layout::centered_column;
 pub use task::{Task, spawn};
-pub use window::{Application, Cursor, WindowError, run};
+pub use window::{
+    Application, Cursor, WindowError, WindowOptions, close_window, hide_window, run, run_with,
+    show_window,
+};
 mod tree;
 pub use fused_renderer::{TextFace, Typesetter};
 pub use tree::{
