@@ -18,8 +18,16 @@ pub struct Node<'a> {
     pub tag: &'a str,
     pub class: Option<&'a str>,
     pub click: Option<&'a str>,
-    /// Signal named by `bind:value` on an input.
+    /// Signal named by `bind:value` on a control.
     pub value: Option<&'a str>,
+    /// Expression of `value` on a slider or a list without `bind:`.
+    pub shown: Option<&'a str>,
+    /// `<input type="range" />`.
+    pub range: bool,
+    /// Minimum, maximum and step of a slider.
+    pub limits: [Option<&'a str>; 3],
+    /// Expression with the texts of a `<select>`.
+    pub options: Option<&'a str>,
     pub placeholder: Option<&'a str>,
     pub submit: Option<&'a str>,
     pub checkbox: bool,
@@ -56,6 +64,10 @@ impl<'a> Node<'a> {
             class: None,
             click: None,
             value: None,
+            shown: None,
+            range: false,
+            limits: [None; 3],
+            options: None,
             placeholder: None,
             submit: None,
             checkbox: false,
@@ -77,7 +89,7 @@ impl Node<'_> {
     }
     /// Editable text, with one line or several.
     pub fn is_text_input(&self) -> bool {
-        self.tag == "textarea" || self.tag == "input" && !self.checkbox
+        self.tag == "textarea" || self.tag == "input" && !self.checkbox && !self.range
     }
     pub fn has_slot(&self) -> bool {
         self.tag == "slot" || self.children.iter().any(Self::has_slot)
@@ -95,7 +107,35 @@ impl Node<'_> {
 impl Node<'_> {
     /// Reject attributes that belong to the other kind of input.
     fn check_input(&self) -> Result<()> {
-        let message = if self.checkbox {
+        let message = if self.range || self.tag == "select" {
+            let what = if self.range { "a slider" } else { "<select>" };
+            if self.placeholder.is_some() || self.submit.is_some() || self.checked.is_some() {
+                return Err(Error::at(
+                    self.offset,
+                    format!("{what} accepts bind:value, value, onchange and disabled"),
+                ));
+            }
+            if !self.range && self.options.is_none() {
+                "<select> requires options={list}"
+            } else {
+                match (self.value, self.shown, self.change) {
+                    (None, None, _) | (Some(_), Some(_), _) => {
+                        return Err(Error::at(
+                            self.offset,
+                            format!(
+                                "{what} requires bind:value={{signal}} or value={{expression}}"
+                            ),
+                        ));
+                    }
+                    (_, Some(_), None) => {
+                        "value={expression} needs onchange={handler}; use bind:value to write a signal"
+                    }
+                    _ => return Ok(()),
+                }
+            }
+        } else if self.limits.iter().any(Option::is_some) || self.shown.is_some() {
+            "min, max, step and value={expression} require <input type=\"range\" />"
+        } else if self.checkbox {
             if self.value.is_some() || self.placeholder.is_some() || self.submit.is_some() {
                 "a checkbox accepts bind:checked, checked, onchange and disabled"
             } else {
@@ -259,6 +299,7 @@ impl<'a> Cursor<'a> {
                     | "button"
                     | "input"
                     | "textarea"
+                    | "select"
                     | "img"
                     | "slot"
             )
@@ -268,16 +309,20 @@ impl<'a> Cursor<'a> {
         let mut node = Node::new(tag, offset);
         loop {
             self.skip();
-            if (custom || matches!(tag, "slot" | "input" | "textarea" | "img")) && self.take("/>") {
+            if (custom || matches!(tag, "slot" | "input" | "textarea" | "select" | "img"))
+                && self.take("/>")
+            {
                 if tag == "img" && node.src.is_none() {
                     return Err(Error::at(offset, "<img> requires src=\"file.png\""));
                 }
-                if matches!(tag, "input" | "textarea") {
+                if matches!(tag, "input" | "textarea" | "select") {
                     node.check_input()?;
                 }
                 return Ok(node);
             }
-            if matches!(tag, "input" | "textarea" | "img") && self.rest().starts_with('>') {
+            if matches!(tag, "input" | "textarea" | "select" | "img")
+                && self.rest().starts_with('>')
+            {
                 return Err(Error::at(self.pos, format!("close <{tag}> with `/>`")));
             }
             if tag == "slot" {
@@ -288,12 +333,15 @@ impl<'a> Cursor<'a> {
             }
             let at = self.pos;
             let inline_style = self.take("style:");
-            let bind = (custom || matches!(tag, "input" | "textarea")) && self.take("bind:");
+            let bind =
+                (custom || matches!(tag, "input" | "textarea" | "select")) && self.take("bind:");
             let name = self.name()?;
             self.skip();
             // `disabled` alone means `disabled={true}`, as in HTML.
             if !custom && !bind && name == "disabled" && !self.rest().starts_with('=') {
-                if !matches!(tag, "button" | "input" | "textarea") || node.disabled.is_some() {
+                if !matches!(tag, "button" | "input" | "textarea" | "select")
+                    || node.disabled.is_some()
+                {
                     return Err(Error::at(at, "disabled requires a button or an input"));
                 }
                 node.disabled = Some("true");
@@ -380,6 +428,10 @@ impl<'a> Cursor<'a> {
                     node.checkbox = match self.until("\"")? {
                         "checkbox" => true,
                         "text" => false,
+                        "range" => {
+                            node.range = true;
+                            false
+                        }
                         other => {
                             return Err(Error::at(at, format!("unsupported input type `{other}`")));
                         }
@@ -389,16 +441,33 @@ impl<'a> Cursor<'a> {
                     self.expect("{")?;
                     node.checked = Some((self.rust(false)?.trim(), false))
                 }
-                "onchange" if tag == "input" && node.change.is_none() => {
+                "onchange" if matches!(tag, "input" | "select") && node.change.is_none() => {
                     self.expect("{")?;
                     node.change = Some(self.rust(false)?.trim())
                 }
                 "disabled"
-                    if matches!(tag, "button" | "input" | "textarea")
+                    if matches!(tag, "button" | "input" | "textarea" | "select")
                         && node.disabled.is_none() =>
                 {
                     self.expect("{")?;
                     node.disabled = Some(self.rust(false)?.trim())
+                }
+                "value" if matches!(tag, "input" | "select") && node.shown.is_none() => {
+                    self.expect("{")?;
+                    node.shown = Some(self.rust(false)?.trim())
+                }
+                "options" if tag == "select" && node.options.is_none() => {
+                    self.expect("{")?;
+                    node.options = Some(self.rust(false)?.trim())
+                }
+                "min" | "max" | "step" if tag == "input" => {
+                    let index = ["min", "max", "step"].iter().position(|n| *n == name);
+                    let limit = &mut node.limits[index.unwrap_or_default()];
+                    if limit.is_some() {
+                        return Err(Error::at(at, format!("duplicate attribute `{name}`")));
+                    }
+                    self.expect("{")?;
+                    *limit = Some(self.rust(false)?.trim())
                 }
                 "src" if tag == "img" && node.src.is_none() => {
                     if !self.take("\"") {

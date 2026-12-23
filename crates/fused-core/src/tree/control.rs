@@ -1,25 +1,28 @@
-//! Disabled controls and checkboxes.
+//! Disabled controls, checkboxes and values that controls follow.
 use super::field::Request;
 use super::{Button, ButtonStyle, Canvas, Content, Element, Length, Rc, Rect, Subscription};
 use crate::ButtonState;
-use std::cell::Cell;
+use std::cell::RefCell;
 
-/// A reactive condition that requests a frame when it changes.
-pub(super) struct Flag {
-    value: Rc<Cell<bool>>,
+/// A reactive value that requests a frame when it changes.
+pub(super) struct Watch<T> {
+    value: Rc<RefCell<T>>,
     request: Request,
     _watch: Subscription,
 }
 
-impl Flag {
-    fn new(read: impl Fn() -> bool + 'static) -> Self {
-        let value = Rc::new(Cell::new(false));
+pub(super) type Flag = Watch<bool>;
+
+impl<T: Clone + Default + PartialEq + 'static> Watch<T> {
+    pub fn new(read: impl Fn() -> T + 'static) -> Self {
+        let value = Rc::new(RefCell::new(T::default()));
         let request = Request::default();
         let watch = Subscription::new({
             let (value, request) = (value.clone(), request.clone());
             move || {
                 let next = read();
-                if value.replace(next) != next {
+                if *value.borrow() != next {
+                    value.replace(next);
                     let request = request.borrow().clone();
                     if let Some(request) = request {
                         request()
@@ -33,8 +36,11 @@ impl Flag {
             _watch: watch,
         }
     }
-    pub fn get(&self) -> bool {
-        self.value.get()
+    pub fn get(&self) -> T {
+        self.value.borrow().clone()
+    }
+    pub fn with<R>(&self, read: impl FnOnce(&T) -> R) -> R {
+        read(&self.value.borrow())
     }
     pub fn connect(&self, request: &Rc<dyn Fn()>) {
         self.request.replace(Some(request.clone()));
@@ -84,6 +90,16 @@ impl Default for CheckboxStyle {
     }
 }
 
+/// White or black, whichever is clearer on a color.
+pub(super) fn legible(background: u32) -> u32 {
+    let [_, r, g, b] = background.to_be_bytes().map(f32::from);
+    if r * 0.299 + g * 0.587 + b * 0.114 > 170. {
+        0x000000
+    } else {
+        0xffffff
+    }
+}
+
 const SIZE: f32 = 18.;
 
 pub(super) struct Check {
@@ -101,8 +117,6 @@ impl Check {
             return;
         }
         canvas.rounded_rect(bounds, s.radius, s.accent);
-        let [_, r, g, b] = s.accent.to_be_bytes().map(f32::from);
-        let light = r * 0.299 + g * 0.587 + b * 0.114 > 170.;
         let side = bounds.width.min(bounds.height);
         let (x, y) = (
             bounds.x + (bounds.width - side) / 2.,
@@ -112,7 +126,7 @@ impl Check {
         canvas.polyline(
             &tick.map(|(dx, dy)| (x + dx * side, y + dy * side)),
             side / 9.,
-            if light { 0x000000 } else { 0xffffff },
+            legible(s.accent),
         );
     }
 }
@@ -136,7 +150,10 @@ impl Element {
                 pressed: style.hover,
                 radius: style.radius,
             },
-            action: Box::new(move || change(!value.get())),
+            action: Box::new(move || {
+                let next = !*value.borrow();
+                change(next)
+            }),
         });
         // A long label next to the box must not squeeze it.
         node.dimensions(Length::Auto, Length::Auto).shrink(0.)

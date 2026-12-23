@@ -36,6 +36,11 @@
     let agreed = state(false);
     fn note(on: bool) { name = format!("{on} {agreed}"); }
     fn tick() { count += 1; }
+    let level = state(0.5_f32);
+    let sizes = state(vec!["small".to_owned(), "large".to_owned()]);
+    let size = state(0_usize);
+    fn louder(value: f32) { name = format!("level {value} {level}"); }
+    fn resize(index: usize) { name = format!("size {}", sizes[index]); size = index; }
     let caret_left = state(80_f32);
     let selection_width = state(24_f32);
     let selection_color = state(0x354966_u32);
@@ -70,6 +75,9 @@
     <label><input type="checkbox" bind:checked={agreed} onchange={note} /> agree {count}</label>
     <input type="checkbox" checked={count % 2 == 1} onchange={tick} disabled={!agreed} />
     <button onclick={tick} disabled={count > 0}>once</button>
+    <button onclick={tick}>ticked {count}</button>
+    <label>Level <input type="range" min={0.} max={level * 0. + 2.} step={0.5} bind:value={level} onchange={louder} /></label>
+    <select options={sizes} value={size} onchange={resize} disabled={items.is_empty()} />
     {#if count == 0}<button onclick={chain}>chain</button>{/if}
     <p>{format!("{items:?} {count} {name:?} {task:?} {chosen:?}")}</p>
     <p>{format!("started {}", started.len())}</p>

@@ -486,6 +486,7 @@ impl Element {
                     self.wrap_field(fonts)
                 }
             }
+            Content::Select(select) => select.measure(fonts),
             Content::Flex { children, .. } => {
                 for child in children {
                     child.sync_fields(fonts)

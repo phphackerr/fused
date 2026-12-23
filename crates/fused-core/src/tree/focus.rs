@@ -43,7 +43,12 @@ pub(super) struct Paint {
 
 impl Element {
     fn is_control(&self) -> bool {
-        self.widget.is_some() || self.button.is_some() || matches!(self.content, Content::Input(_))
+        self.widget.is_some()
+            || self.button.is_some()
+            || matches!(
+                self.content,
+                Content::Input(_) | Content::Slider(_) | Content::Select(_)
+            )
     }
 
     fn focusable(&self) -> bool {
@@ -70,7 +75,7 @@ impl Element {
         self.children().iter().find_map(|child| child.find(id))
     }
 
-    fn find_mut(&mut self, id: NodeId) -> Option<&mut Element> {
+    pub(super) fn find_mut(&mut self, id: NodeId) -> Option<&mut Element> {
         if self.id == id {
             return Some(self);
         }
@@ -253,6 +258,16 @@ impl Ui {
 
     pub(super) fn press_key(&mut self, event: KeyEvent) -> bool {
         let shortcut = event.shortcut_char();
+        if let Some(id) = self.focus.id
+            && let Some(node) = self.root.find(id)
+            && node.as_select().is_some()
+            && !node.is_disabled()
+            && event.key != Key::Tab
+        {
+            let used = !event.modifiers.command && self.select_key(id, &event);
+            self.focus.ring |= used;
+            return used;
+        }
         let KeyEvent {
             key,
             text,
@@ -285,6 +300,11 @@ impl Ui {
                 fused_reactive::batch(&mut button.action);
             }
             return activate;
+        }
+        if let Content::Slider(slider) = &mut node.content {
+            let used = !modifiers.command && slider.key(&key);
+            self.focus.ring |= used;
+            return used;
         }
         let Content::Input(field) = &mut node.content else {
             return false;
@@ -515,7 +535,12 @@ impl Ui {
             return Cursor::Default;
         }
         match self.pointer_position.and_then(|p| self.root.control_at(p)) {
-            Some(node) if node.button.is_some() => Cursor::Pointer,
+            Some(node)
+                if node.button.is_some()
+                    || matches!(node.content, Content::Slider(_) | Content::Select(_)) =>
+            {
+                Cursor::Pointer
+            }
             Some(node) if node.widget.is_some() => node.widget.as_ref().unwrap().borrow().cursor(),
             Some(node)
                 if self

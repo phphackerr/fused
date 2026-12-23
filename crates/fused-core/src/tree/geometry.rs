@@ -153,6 +153,7 @@ impl Element {
                 let label = label.borrow();
                 label.line_count().is_none() && (!self.fixed_box() || !label.has_allocation())
             }
+            Content::Select(select) => select.stale(),
             _ => {
                 let clipped = self.clips_overlay_children(clipped);
                 self.children()
@@ -416,8 +417,12 @@ impl Element {
                 }
                 tree.new_leaf_with_context(style, Leaf::Image(width, height))
             }
-            Content::Check(_) => {
-                let (width, height) = super::control::NATURAL;
+            Content::Check(_) | Content::Slider(_) | Content::Select(_) => {
+                let (width, height) = match &self.content {
+                    Content::Slider(_) => super::slider::NATURAL,
+                    Content::Select(select) => select.natural(),
+                    _ => super::control::NATURAL,
+                };
                 if resolved_width == Length::Auto {
                     style.size.width = length(width)
                 }

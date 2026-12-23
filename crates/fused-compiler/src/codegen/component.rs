@@ -124,22 +124,7 @@ impl Generator<'_> {
         let at = node.offset;
         let (raw, bind) = node.checked.unwrap_or_default();
         let checked = self.condition(raw)?;
-        let action = match node.change {
-            Some(name) => {
-                let action = self
-                    .action(name)?
-                    .ok_or_else(|| Error::at(at, "onchange={handler} needs a declared function"))?;
-                // The handler can take the new value or ignore it.
-                let argument =
-                    (self.bindings.handlers.get(name) == Some(&true)).then(|| quote!(__fused_on));
-                Some((
-                    quote!(let __fused_change = #action;),
-                    quote!(__fused_change(#argument);),
-                ))
-            }
-            None => None,
-        };
-        let (setup, call) = action.unwrap_or_default();
+        let (setup, call) = self.change(node, quote!(__fused_on))?;
         let change = if bind {
             if self.bindings.fields.get(raw) != Some(&true) {
                 return Err(Error::at(
@@ -177,7 +162,110 @@ impl Generator<'_> {
         ))
     }
 
-    /// A closure that reads a boolean expression.
+    /// Setup and call of an `onchange` handler. The handler can take the new
+    /// value or ignore it.
+    fn change(&self, node: &Node, value: TokenStream) -> Result<(TokenStream, TokenStream)> {
+        let Some(name) = node.change else {
+            return Ok(Default::default());
+        };
+        let action = self.action(name)?.ok_or_else(|| {
+            Error::at(node.offset, "onchange={handler} needs a declared function")
+        })?;
+        let argument = (self.bindings.handlers.get(name) == Some(&true)).then_some(value);
+        Ok((
+            quote!(let __fused_change = #action;),
+            quote!(__fused_change(#argument);),
+        ))
+    }
+
+    /// What a slider or a list shows, and a closure for its new value.
+    fn value(&self, node: &Node, ty: TokenStream) -> Result<(TokenStream, TokenStream)> {
+        let at = node.offset;
+        let (setup, call) = self.change(node, quote!(__fused_value))?;
+        if let Some(raw) = node.value {
+            if self.bindings.fields.get(raw) != Some(&true) {
+                return Err(Error::at(
+                    at,
+                    format!("bind:value requires a {ty} declared with state() or binding()"),
+                ));
+            }
+            let signal: Ident = self.parse(raw)?;
+            return Ok((
+                quote!(#signal.get()),
+                quote!({ let #signal = #signal.clone(); #setup move |__fused_value: #ty| { #signal.set(__fused_value); #call } }),
+            ));
+        }
+        let mut expr: Expr = self.parse(node.shown.unwrap_or_default())?;
+        Reads::new(&self.bindings).visit_expr_mut(&mut expr);
+        Ok((
+            quote!(#expr),
+            quote!({ #setup move |__fused_value: #ty| { let _ = __fused_value; #call } }),
+        ))
+    }
+
+    pub(super) fn slider(&mut self, node: &Node, style: &Style) -> Result<TokenStream> {
+        let (value, change) = self.value(node, quote!(f32))?;
+        let mut limits = Vec::with_capacity(3);
+        // The same range as in HTML.
+        for (raw, default) in node.limits.into_iter().zip([0_f32, 100., 1.]) {
+            limits.push(match raw {
+                Some(raw) => {
+                    let mut expr: Expr = self.parse(raw)?;
+                    Reads::new(&self.bindings).visit_expr_mut(&mut expr);
+                    quote!(#expr)
+                }
+                None => quote!(#default),
+            });
+        }
+        let read = quote!([#value, #(#limits),*]);
+        let captures = self.captures(std::slice::from_ref(&read));
+        let background = style.background.unwrap_or(0xd3d6dc);
+        let accent = style.accent.unwrap_or(0x3b82f6);
+        let outline = style.outline.map(|color| quote!(.outline(#color)));
+        let (width, height) = (dimension(style.width), dimension(style.height));
+        Ok(quote!(
+            ::fused::prelude::Element::slider(
+                { #captures move || #read },
+                ::fused::prelude::SliderStyle { background: #background, accent: #accent },
+                #change,
+            ).dimensions(#width, #height) #outline
+        ))
+    }
+
+    pub(super) fn select(&mut self, node: &Node, style: &Style) -> Result<TokenStream> {
+        let (value, change) = self.value(node, quote!(usize))?;
+        let options = self.condition(node.options.unwrap_or_default())?;
+        let captures = self.captures(std::slice::from_ref(&value));
+        let Some((border_width, border)) = style.border.input(style.color) else {
+            return Err(Error::at(
+                node.offset,
+                "a list needs the same border on every side",
+            ));
+        };
+        let size = style.font.unwrap_or(16.);
+        let color = style.color.unwrap_or(0);
+        let background = style.background.unwrap_or(0xffffff);
+        let hover = style.hover.unwrap_or(background);
+        let accent = style.accent.unwrap_or(0x3b82f6);
+        let radius = style.radius.unwrap_or(4.);
+        let p = style.padding;
+        let padding = [p.top, p.right, p.bottom, p.left].map(|side| side.unwrap_or(8.));
+        let outline = style.outline.map(|color| quote!(.outline(#color)));
+        let (width, height) = (dimension(style.width), dimension(style.height));
+        Ok(quote!(
+            ::fused::prelude::Element::select(
+                #options, { #captures move || #value }, #size, #color,
+                ::fused::prelude::SelectStyle {
+                    background: #background, hover: #hover, accent: #accent,
+                    border: #border, border_width: #border_width,
+                    radius: #radius, padding: [#(#padding),*],
+                },
+                #change,
+            ).dimensions(#width, #height) #outline
+        ))
+    }
+
+    /// A closure that reads an expression.
     fn condition(&self, raw: &str) -> Result<TokenStream> {
         let mut expr: Expr = self.parse(raw)?;
         let mut reads = Reads::new(&self.bindings);

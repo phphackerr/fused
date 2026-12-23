@@ -23,6 +23,12 @@ use focus::{Focus, Paint};
 mod geometry;
 mod history;
 mod scroll;
+mod select;
+pub use select::SelectStyle;
+use select::{Popup, Select};
+mod slider;
+use slider::Slider;
+pub use slider::SliderStyle;
 mod style_binding;
 use scroll::Scroll;
 pub use style_binding::FontOverrides;
@@ -82,6 +88,8 @@ enum Content {
     },
     Input(Box<Field>),
     Check(Check),
+    Slider(Slider),
+    Select(Box<Select>),
     Image(Picture),
     Custom(Painter),
 }
@@ -190,6 +198,7 @@ impl Element {
         match &self.content {
             Content::Label { label, .. } => Some(label.borrow().value.clone()),
             Content::Input(field) => Some(field.text()),
+            Content::Select(select) => Some(select.text()),
             _ => None,
         }
     }
@@ -559,13 +568,28 @@ impl Element {
         style: ButtonStyle,
         action: impl FnMut() + 'static,
     ) -> Self {
-        let mut node = Self::label(value, size, color, bounds);
-        node.button = Some(Button {
+        Self::label(value, size, color, bounds).pressable(style, action)
+    }
+
+    /// A button whose text follows reactive state.
+    pub fn bound_button(
+        read: impl Fn() -> String + 'static,
+        size: f32,
+        color: u32,
+        bounds: (f32, f32),
+        style: ButtonStyle,
+        action: impl FnMut() + 'static,
+    ) -> Self {
+        Self::bound_text(read, size, color, bounds).pressable(style, action)
+    }
+
+    fn pressable(mut self, style: ButtonStyle, action: impl FnMut() + 'static) -> Self {
+        self.button = Some(Button {
             state: ButtonState::default(),
             style,
             action: Box::new(action),
         });
-        node.text_align(TextAlign::Center)
+        self.text_align(TextAlign::Center)
     }
 
     pub fn paint(bounds: (f32, f32), draw: impl Fn(&mut Canvas, Rect) + 'static) -> Self {
@@ -623,6 +647,11 @@ impl Element {
         match &self.content {
             Content::Input(field) => field.connect(request),
             Content::Check(check) => check.on.connect(request),
+            Content::Slider(slider) => slider.state.connect(request),
+            Content::Select(select) => {
+                select.options.connect(request);
+                select.index.connect(request)
+            }
             _ => {}
         }
         if let Some(disabled) = &self.disabled {
@@ -675,7 +704,7 @@ impl Element {
             };
             canvas.outline(ring, self.radius + width, width, color);
         }
-        if let Some(button) = &self.button
+        if let Some(radius) = self.ring_radius()
             && state.ring
             && state.focus == Some(self.id)
             && !self.is_disabled()
@@ -687,7 +716,15 @@ impl Element {
                 width: r.width + 8.,
                 height: r.height + 8.,
             };
-            canvas.outline(ring, button.style.radius + 4., 2., self.outline);
+            canvas.outline(ring, radius + 4., 2., self.outline);
+        }
+    }
+
+    /// Corner radius of a control that shows a ring around itself.
+    fn ring_radius(&self) -> Option<f32> {
+        match &self.content {
+            Content::Slider(_) | Content::Select(_) => Some(4.),
+            _ => self.button.as_ref().map(|button| button.style.radius),
         }
     }
 
@@ -731,6 +768,8 @@ impl Element {
                 )
             }
             Content::Check(check) => check.draw(canvas, self.bounds),
+            Content::Slider(slider) => slider.draw(canvas, self.bounds),
+            Content::Select(select) => select.draw(canvas, self.bounds, look),
             Content::Image(picture) => {
                 let border = self.border_widths().into_iter().fold(0., f32::max);
                 let radius = (self.radius - border).max(0.);
@@ -812,7 +851,11 @@ impl Element {
                 PointerEvent::Leave
             }
             // The text of a label counts as the middle of its control.
-            PointerEvent::Move(x, y) => match self.labelled_at((x, y)) {
+            // A slider and a list need the real position, so it only focuses them.
+            PointerEvent::Move(x, y) => match self
+                .labelled_at((x, y))
+                .filter(|control| control.button.is_some())
+            {
                 Some(control) => {
                     let r = control.bounds;
                     PointerEvent::Move(r.x + r.width / 2., r.y + r.height / 2.)
@@ -839,6 +882,20 @@ impl Element {
             return before != button.color(self.bounds);
         }
         let mut changed = false;
+        if let Content::Slider(slider) = &mut self.content {
+            if disabled {
+                slider.release();
+                if matches!(event, PointerEvent::Press) {
+                    return false;
+                }
+            }
+            return slider.pointer(event, self.bounds);
+        }
+        if let Content::Select(select) = &mut self.content {
+            let before = select.hover.hovered(self.bounds);
+            select.hover.update(event, self.bounds);
+            return before != select.hover.hovered(self.bounds);
+        }
         if let Content::Flex { children, .. } = &mut self.content {
             for child in children {
                 // Every button must receive release/cancel, even outside its bounds.
@@ -855,6 +912,7 @@ pub struct Ui {
     focus: Focus,
     clipboard: Box<dyn Clipboard>,
     drag: Option<scroll::Drag>,
+    popup: Option<Popup>,
     pointer_position: Option<(f32, f32)>,
     hovered_widget: Option<NodeId>,
     request: Option<Rc<dyn Fn()>>,
@@ -875,6 +933,7 @@ impl Ui {
             pointer_position: None,
             hovered_widget: None,
             drag: None,
+            popup: None,
             root,
             background,
             request: None,
@@ -910,6 +969,9 @@ impl Application for Ui {
         self.scroll_with_modifiers(dx, dy, Modifiers::default())
     }
     fn scroll_with_modifiers(&mut self, dx: f32, dy: f32, modifiers: Modifiers) -> bool {
+        if self.popup.is_some() {
+            return self.popup_scroll(dy);
+        }
         if let Some(node) = self
             .hovered_widget
             .or_else(|| self.focused())
@@ -957,13 +1019,16 @@ impl Application for Ui {
             self.root.sync_fields(&mut self.fonts);
             self.root.refresh_text_and_overlays(&mut self.fonts, false);
         }
+        self.check_popup();
         self.root.visit_widgets(&mut |widget, _| widget.prepare())
     }
     fn draw(&mut self, canvas: &mut Canvas) {
-        self.root.draw(canvas, &self.paint_state())
+        self.root.draw(canvas, &self.paint_state());
+        self.draw_popup(canvas)
     }
     fn cursor(&self) -> Cursor {
-        self.cursor_at_pointer()
+        self.popup_cursor()
+            .unwrap_or_else(|| self.cursor_at_pointer())
     }
     fn secondary_pointer(
         &mut self,
@@ -1007,6 +1072,9 @@ impl Application for Ui {
         handled
     }
     fn key(&mut self, event: KeyEvent) -> bool {
+        if self.popup.is_some() {
+            return self.popup_key(&event);
+        }
         if event.key == crate::Key::Tab && event.modifiers.control {
             return self.step_focus(event.modifiers.shift);
         }
@@ -1051,12 +1119,13 @@ impl Application for Ui {
         self.caret_area()
     }
     fn window_focus(&mut self, focused: bool) -> bool {
+        let closed = !focused && self.close_popup();
         let changed = self
             .focused()
             .and_then(|id| self.root.find(id))
             .and_then(|node| node.widget.as_ref())
             .is_some_and(|widget| widget.borrow_mut().window_focus(focused));
-        self.activate(focused) || changed
+        self.activate(focused) || changed || closed
     }
     fn next_frame(&self) -> Option<std::time::Instant> {
         let widget = self
@@ -1085,10 +1154,22 @@ impl Application for Ui {
             PointerEvent::Leave | PointerEvent::Cancel => self.pointer_position = None,
             _ => {}
         }
+        if self.popup.is_some() {
+            return self.popup_pointer(event);
+        }
         if self.drag_scrollbar(event) {
             return true;
         }
         let focus = self.focus_pointer(event);
+        if matches!(event, PointerEvent::Press)
+            && let Some(point) = self.pointer_position
+            && let Some(node) = self.root.control_at(point)
+            && node.as_select().is_some()
+            && node.bounds.contains(point)
+        {
+            let id = node.id();
+            return self.open_popup(id) || focus;
+        }
         let hovered = self
             .pointer_position
             .and_then(|point| self.root.control_at(point))
@@ -1152,7 +1233,9 @@ impl Ui {
             widget.layout((bounds.width, bounds.height))
         })?;
         self.forget_removed_focus();
-        if let Some((x, y)) = self.pointer_position {
+        if let Some((x, y)) = self.pointer_position
+            && self.popup.is_none()
+        {
             self.root.dispatch(PointerEvent::Move(x, y));
         }
         Ok(())

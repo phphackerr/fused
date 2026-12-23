@@ -11,9 +11,9 @@ Work that was postponed or left out on purpose. Remove an item when it lands. La
 - [ ] SVG images: `<img src="icon.svg" />`
 - [ ] Images with a path known at run time: `<img src={path} />`, for avatars and galleries
 - [ ] Password input
-- [ ] Radio buttons and a drop-down list
+- [ ] Radio buttons
+- [ ] `<option>` elements and typing a letter to jump to an option in a list
 - [ ] Attribute selectors such as `input[type=checkbox]`. Today a class is needed to style a checkbox and a text input differently.
-- [ ] Text in buttons that depends on state: `<button>{label}</button>`
 - [ ] `opacity` outside `:disabled`
 - [ ] Subpixel (ClearType) text in disabled elements. A group with opacity is drawn with gray smoothing.
 

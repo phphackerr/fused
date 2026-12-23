@@ -3,8 +3,15 @@
 #![cfg(test)]
 include!(concat!(env!("OUT_DIR"), "/fused.rs"));
 
-use fused::prelude::{Application, Element, PointerEvent, Ui};
+use fused::prelude::{Application, Element, Key, KeyEvent, PointerEvent, Ui};
 use std::time::{Duration, Instant};
+
+fn select(element: &Element, test: fn(&Element) -> bool) -> Option<&Element> {
+    if test(element) {
+        return Some(element);
+    }
+    element.children().iter().find_map(|c| select(c, test))
+}
 
 struct Point {
     count: usize,
@@ -235,4 +242,27 @@ fn compiled_editor_row_updates_token_color_and_selection_width() {
     assert_eq!(selection.id(), selection_id);
     assert_eq!(selection.bounds().width, 56.);
     assert_eq!(selection.reactive_colors(), [None, Some(0x527099)]);
+}
+
+#[test]
+fn sliders_lists_and_button_text_follow_state() {
+    let mut ui = app();
+    ui.layout((800., 2000.)).unwrap();
+    click(&mut ui, "ticked 0");
+    wait_for(&mut ui, "ticked 1");
+
+    let slider = select(ui.root(), |e| e.value().is_some()).unwrap().id();
+    ui.set_focus(Some(slider));
+    ui.key(KeyEvent::new(Key::Right));
+    wait_for(&mut ui, "[1, 2] 1 \"level 1 1\" (1, \"t\") None");
+    ui.key(KeyEvent::new(Key::End));
+    wait_for(&mut ui, "[1, 2] 1 \"level 2 2\" (1, \"t\") None");
+
+    click(&mut ui, "small");
+    assert!(ui.open_list().is_some());
+    ui.key(KeyEvent::new(Key::Down));
+    ui.key(KeyEvent::new(Key::Enter));
+    assert!(ui.open_list().is_none());
+    wait_for(&mut ui, "[1, 2] 1 \"size large\" (1, \"t\") None");
+    assert!(find(ui.root(), "large").is_some());
 }

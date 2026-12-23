@@ -635,3 +635,72 @@ fn images_are_measured_and_included() {
     let source = "<div>\n  <img src=\"none.png\" />\n</div>";
     assert_eq!(failure(source).location(source), (2, 13));
 }
+
+#[test]
+fn sliders_and_lists_are_generated() {
+    let script = "<script>let v=state(0.5); let list=state(vec![String::new()]); let i=state(0); fn set(x: f32){} fn go(){}</script>";
+    let code = compile_source(&format!(
+        "{script}<div><input type=\"range\" min={{0.}} max={{v * 2.}} bind:value={{v}} onchange={{set}} /><select options={{list}} value={{i + 1}} onchange={{go}} disabled /></div><style>input {{ accent-color: #010203; background: #000001; }} select {{ accent-color: #010203; padding: 2px; border: 1px solid #000002; }} select:hover {{ background: #000003; }}</style>"
+    ))
+    .unwrap();
+    syn::parse_file(&code.rust).unwrap();
+    assert!(code.warnings.is_empty());
+    let rust = code.rust.replace(' ', "");
+    for part in [
+        "[v.get(),0.,v.get()*2.,1f32]",
+        "|__fused_value:f32|{v.set(__fused_value);__fused_change(__fused_value);}",
+        "SliderStyle{background:1u32,accent:66051u32}",
+        "move||list.get()",
+        "move||i.get()+1",
+        "let_=__fused_value;__fused_change();",
+        "hover:3u32",
+        "border:2u32",
+        ".disabled({move||true})",
+    ] {
+        assert!(rust.contains(part), "{part} in {rust}");
+    }
+    for (body, message) in [
+        ("<input type=\"range\" />", "a slider requires bind:value"),
+        ("<input type=\"range\" value={v} />", "needs onchange"),
+        (
+            "<input type=\"range\" bind:value={nope} />",
+            "requires a f32",
+        ),
+        (
+            "<input type=\"range\" bind:value={v} placeholder=\"x\" />",
+            "a slider accepts",
+        ),
+        ("<input min={0.} bind:value={v} />", "type=\"range\""),
+        ("<select bind:value={i} />", "requires options"),
+        ("<select options={list} />", "<select> requires bind:value"),
+        (
+            "<select options={list} bind:value={i}></select>",
+            "with `/>`",
+        ),
+        (
+            "<p>x</p><style>p { accent-color: red; }</style>",
+            "a slider or a list",
+        ),
+        (
+            "<input type=\"range\" bind:value={v} /><style>input:hover { background: red; }</style>",
+            "a checkbox or a list",
+        ),
+    ] {
+        let error = failure(&format!("{script}{body}")).to_string();
+        assert!(error.contains(message), "{body}: {error}");
+    }
+}
+
+#[test]
+fn button_text_can_depend_on_state() {
+    let code = compile_source(
+        "<script>let n=state(1); fn go(){}</script><button onclick={go}>Sent {n}</button>",
+    )
+    .unwrap();
+    syn::parse_file(&code.rust).unwrap();
+    let rust = code.rust.replace(' ', "");
+    assert!(
+        rust.contains("Element::bound_button({letn=n.clone();move||format!(\"Sent{}\",n.get())}"),
+        "{rust}"
+    );
+}

@@ -21,7 +21,8 @@ pub use window::{Application, Cursor, WindowError, run};
 mod tree;
 pub use fused_renderer::{TextFace, Typesetter};
 pub use tree::{
-    ButtonStyle, CheckboxStyle, DisabledStyle, Element, FontOverrides, InputStyle, NodeId, Ui,
+    ButtonStyle, CheckboxStyle, DisabledStyle, Element, FontOverrides, InputStyle, NodeId,
+    SelectStyle, SliderStyle, Ui,
 };
 
 /// Uncommitted IME text for a custom editor or terminal.

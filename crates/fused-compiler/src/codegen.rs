@@ -109,6 +109,14 @@ fn join_lines(text: &str) -> String {
     out + rest
 }
 
+/// An expression that makes a string from a pattern and its values.
+fn interpolate(expressions: &[Expr], pattern: &str) -> TokenStream {
+    match expressions {
+        [expr] if pattern == "{}" => quote!(::std::string::ToString::to_string(&(#expr))),
+        _ => quote!(format!(#pattern,#(#expressions),*)),
+    }
+}
+
 #[derive(Default, Clone)]
 struct Bindings {
     inputs: Vec<TokenStream>,
@@ -419,13 +427,14 @@ impl Generator<'_> {
             ));
         }
         let text_input = node.is_text_input();
-        if !(node.is_container() || text_input) && style.padding.any() {
+        let select = node.tag == "select";
+        if !(node.is_container() || text_input || select) && style.padding.any() {
             return Err(Error::at(
                 node.offset,
-                "padding requires a div, a label or a text input",
+                "padding requires a div, a label, a list or a text input",
             ));
         }
-        if (node.is_container() || matches!(node.tag, "input" | "textarea" | "img"))
+        if (node.is_container() || matches!(node.tag, "input" | "textarea" | "select" | "img"))
             && (style.text_align.is_some()
                 || style.font_weight.is_some()
                 || style.font_family.is_some()
@@ -446,13 +455,14 @@ impl Generator<'_> {
                 "a :focus background requires a text input",
             ));
         }
-        if !matches!(node.tag, "input" | "textarea" | "button") && style.outline.is_some() {
+        let control = matches!(node.tag, "input" | "textarea" | "select" | "button");
+        if !control && style.outline.is_some() {
             return Err(Error::at(
                 node.offset,
                 "outline-color requires an input or a button",
             ));
         }
-        if !matches!(node.tag, "input" | "textarea" | "button") && style.disabled.any() {
+        if !control && style.disabled.any() {
             return Err(Error::at(
                 node.offset,
                 format!(
@@ -464,27 +474,36 @@ impl Generator<'_> {
         if node.tag != "img" && style.fit.is_some() {
             return Err(Error::at(node.offset, "object-fit requires an image"));
         }
-        if !node.checkbox && style.accent.is_some() {
-            return Err(Error::at(node.offset, "accent-color requires a checkbox"));
-        }
-        if node.checkbox && style.disabled.color.is_some() {
+        if !(node.checkbox || node.range || select) && style.accent.is_some() {
             return Err(Error::at(
                 node.offset,
-                "a :disabled color requires a button or a text input",
+                "accent-color requires a checkbox, a slider or a list",
             ));
         }
-        if !(node.tag == "button" || node.checkbox)
+        if (node.checkbox || node.range) && style.disabled.color.is_some() {
+            return Err(Error::at(
+                node.offset,
+                "a :disabled color requires a button, a list or a text input",
+            ));
+        }
+        if node.range && style.disabled.background.is_some() {
+            return Err(Error::at(
+                node.offset,
+                "a :disabled slider accepts opacity only",
+            ));
+        }
+        if !(node.tag == "button" || node.checkbox || select)
             && (style.hover.is_some() || style.active.is_some())
         {
             return Err(Error::at(
                 node.offset,
                 format!(
-                    ":hover and :active require a button or a checkbox, found <{}>",
+                    ":hover and :active require a button, a checkbox or a list, found <{}>",
                     node.tag
                 ),
             ));
         }
-        if !matches!(node.tag, "button" | "input" | "textarea" | "img")
+        if !matches!(node.tag, "button" | "input" | "textarea" | "select" | "img")
             && style.background.is_none()
             && style.overflow_x.is_none()
             && style.overflow_y.is_none()
@@ -570,6 +589,10 @@ impl Generator<'_> {
             self.image(node, &style)?
         } else if node.checkbox {
             self.checkbox(node, &style)?
+        } else if node.range {
+            self.slider(node, &style)?
+        } else if select {
+            self.select(node, &style)?
         } else if text_input {
             self.input_element(node, style.clone())?
         } else {
@@ -599,9 +622,6 @@ impl Generator<'_> {
             let pattern = pattern.trim();
             let format_pattern = format_pattern.trim();
             if node.tag == "button" {
-                if !expressions.is_empty() {
-                    return Err(Error::at(at, "button labels must be static"));
-                }
                 let action = self.plain_action(
                     at,
                     node.click.unwrap_or_default(),
@@ -612,19 +632,21 @@ impl Generator<'_> {
                 let hover = style.hover.unwrap_or(normal);
                 let pressed = style.active.unwrap_or(hover);
                 let radius = style.radius.unwrap_or_default();
-                quote!(#element::button(#pattern,#size,#color,(0.,0.),::fused::prelude::ButtonStyle{normal:#normal,hover:#hover,pressed:#pressed,radius:#radius},#action).dimensions(#width,#height) #outline)
+                let look = quote!(::fused::prelude::ButtonStyle{normal:#normal,hover:#hover,pressed:#pressed,radius:#radius});
+                let button = if expressions.is_empty() {
+                    quote!(#element::button(#pattern,#size,#color,(0.,0.),#look,#action))
+                } else {
+                    let captures = reads.capture();
+                    let text = interpolate(&expressions, format_pattern);
+                    quote!(#element::bound_button({#captures move||#text},#size,#color,(0.,0.),#look,#action))
+                };
+                quote!(#button.dimensions(#width,#height) #outline)
             } else {
                 let mut code = if expressions.is_empty() {
                     quote!(#element::label(#pattern,#size,#color,(0.,0.)).dimensions(#width,#height))
                 } else {
                     let captures = reads.capture();
-                    let text = if let [expr] = expressions.as_slice()
-                        && format_pattern == "{}"
-                    {
-                        quote!(::std::string::ToString::to_string(&(#expr)))
-                    } else {
-                        quote!(format!(#format_pattern,#(#expressions),*))
-                    };
+                    let text = interpolate(&expressions, format_pattern);
                     quote!({#captures #element::bound_text(move||#text,#size,#color,(0.,0.)).dimensions(#width,#height)})
                 };
                 if let Some(background) = style.background {
@@ -756,7 +778,7 @@ impl Generator<'_> {
         // Inputs draw their border inside the field; every other element
         // strokes it around its bounds. A missing color falls back to the
         // text color, like CSS `currentColor`.
-        if !matches!(node.tag, "input" | "textarea") {
+        if !matches!(node.tag, "input" | "textarea" | "select") {
             let edges = style.border.resolve(style.color);
             if edges.iter().any(Option::is_some) {
                 if let Some((width, color)) = edges[0]
