@@ -3,7 +3,11 @@ use crate::{
     keyboard::{modifiers, translate},
 };
 use fused_renderer::{Canvas, Image, Rect, RenderError, Renderer, TextRendering};
-use std::{cell::RefCell, sync::Arc, time::Instant};
+use std::{
+    cell::RefCell,
+    sync::{Arc, Weak},
+    time::Instant,
+};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
@@ -141,6 +145,15 @@ enum Command {
 
 thread_local! {
     static COMMANDS: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    static WINDOW: RefCell<Weak<Window>> = const { RefCell::new(Weak::new()) };
+}
+
+/// The open window of this thread, which owns its dialogs.
+pub(crate) fn current_window() -> Option<Arc<Window>> {
+    WINDOW.with_borrow(Weak::upgrade)
 }
 
 fn command(command: Command) {
@@ -286,6 +299,7 @@ impl<A: Application> Host<A> {
         let renderer = Renderer::new(window.clone(), size.width, size.height)?;
         layout(&mut self.app, &window)?;
         let weak = Arc::downgrade(&window);
+        WINDOW.set(weak.clone());
         self.app.on_redraw_ready(std::rc::Rc::new(move || {
             if let Some(window) = weak.upgrade() {
                 window.request_redraw();

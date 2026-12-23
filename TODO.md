@@ -11,7 +11,7 @@ Work that was postponed or left out on purpose. Remove an item when it lands. La
 - [ ] SVG images: `<img src="icon.svg" />`
 - [ ] Images with a path known at run time: `<img src={path} />`, for avatars and galleries
 - [ ] Password input
-- [ ] Radio buttons
+- [ ] System dialogs for opening and saving files. `FolderDialog` chooses folders only.
 - [ ] `<option>` elements and typing a letter to jump to an option in a list
 - [ ] Attribute selectors such as `input[type=checkbox]`. Today a class is needed to style a checkbox and a text input differently.
 - [ ] `opacity` outside `:disabled`
@@ -21,6 +21,7 @@ Work that was postponed or left out on purpose. Remove an item when it lands. La
 
 - [ ] Default values for props
 - [ ] Named slots
+- [ ] Pass `font-size` into child components, as `color` is
 
 ## Developer tools
 

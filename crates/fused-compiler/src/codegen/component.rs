@@ -81,7 +81,7 @@ impl Generator<'_> {
         }
         let value: Ident = self.parse(value)?;
         let size = style.font.unwrap_or(16.);
-        let color = style.color.unwrap_or(0);
+        let color = self.color(style.color);
         let (width, height) = (dimension(style.width), dimension(style.height));
         let background = style.background.unwrap_or(0xffffff);
         let focus = style.focus.unwrap_or(background);
@@ -91,6 +91,7 @@ impl Generator<'_> {
                 "an input needs the same border on every side",
             ));
         };
+        let border = self.color(border);
         let radius = style.radius.unwrap_or(4.);
         let p = style.padding;
         let padding = [p.top, p.right, p.bottom, p.left].map(|side| side.unwrap_or(8.));
@@ -122,6 +123,31 @@ impl Generator<'_> {
 
     pub(super) fn checkbox(&mut self, node: &Node, style: &Style) -> Result<TokenStream> {
         let at = node.offset;
+        let Some((border_width, border)) = style.border.input(style.color) else {
+            return Err(Error::at(
+                at,
+                "an input needs the same border on every side",
+            ));
+        };
+        let border = self.color(border);
+        let background = style.background.unwrap_or(0xffffff);
+        let hover = style.hover.unwrap_or(background);
+        let accent = style.accent.unwrap_or(0x3b82f6);
+        let radius = style.radius.unwrap_or(4.);
+        let outline = style.outline.map(|color| quote!(.outline(#color)));
+        // Dimensions keep their natural size unless CSS sets them.
+        let (width, height) = (dimension(style.width), dimension(style.height));
+        let look = quote!(::fused::prelude::CheckboxStyle {
+            background: #background, hover: #hover, accent: #accent,
+            border: #border, border_width: #border_width, radius: #radius,
+        });
+        if node.radio {
+            let (checked, change, group) = self.radio(node)?;
+            return Ok(quote!(
+                ::fused::prelude::Element::radio(#checked, #look, #change)
+                    #group.dimensions(#width, #height) #outline
+            ));
+        }
         let (raw, bind) = node.checked.unwrap_or_default();
         let checked = self.condition(raw)?;
         let (setup, call) = self.change(node, quote!(__fused_on))?;
@@ -137,28 +163,60 @@ impl Generator<'_> {
         } else {
             quote!({ #setup move |__fused_on: bool| { let _ = __fused_on; #call } })
         };
-        let Some((border_width, border)) = style.border.input(style.color) else {
+        Ok(quote!(
+            ::fused::prelude::Element::checkbox(#checked, #look, #change)
+                .dimensions(#width, #height) #outline
+        ))
+    }
+
+    /// Whether a radio button is chosen, what a press does, and its group.
+    fn radio(&self, node: &Node) -> Result<(TokenStream, TokenStream, TokenStream)> {
+        let at = node.offset;
+        let value = match node.shown {
+            Some(raw) => {
+                let mut expr: Expr = self.parse(raw)?;
+                Reads::new(&self.bindings).visit_expr_mut(&mut expr);
+                Some(quote!(#expr))
+            }
+            None => None,
+        };
+        // The handler receives the value of the chosen button.
+        let (setup, call) = self.change(node, value.clone().unwrap_or_default())?;
+        let takes = node
+            .change
+            .is_some_and(|name| self.bindings.handlers.get(name) == Some(&true));
+        if takes && value.is_none() {
             return Err(Error::at(
                 at,
-                "an input needs the same border on every side",
+                "this onchange handler takes an argument, so the radio button needs value={expression}",
+            ));
+        }
+        let Some(raw) = node.group else {
+            let checked = self.condition(node.checked.unwrap_or_default().0)?;
+            let captures = self.captures(std::slice::from_ref(&call));
+            return Ok((
+                checked,
+                quote!({ #setup #captures move || { #call } }),
+                quote!(),
             ));
         };
-        let background = style.background.unwrap_or(0xffffff);
-        let hover = style.hover.unwrap_or(background);
-        let accent = style.accent.unwrap_or(0x3b82f6);
-        let radius = style.radius.unwrap_or(4.);
-        let outline = style.outline.map(|color| quote!(.outline(#color)));
-        // Dimensions keep their natural size unless CSS sets them.
-        let (width, height) = (dimension(style.width), dimension(style.height));
-        Ok(quote!(
-            ::fused::prelude::Element::checkbox(
-                #checked,
-                ::fused::prelude::CheckboxStyle {
-                    background: #background, hover: #hover, accent: #accent,
-                    border: #border, border_width: #border_width, radius: #radius,
-                },
-                #change,
-            ).dimensions(#width, #height) #outline
+        if self.bindings.fields.get(raw) != Some(&true) {
+            return Err(Error::at(
+                at,
+                "bind:group requires a value declared with state() or binding()",
+            ));
+        }
+        let signal: Ident = self.parse(raw)?;
+        let read = quote!(#signal.get() == (#value));
+        let write = quote!(#signal.set(#value); #call);
+        let (reads, writes) = (
+            self.captures(std::slice::from_ref(&read)),
+            self.captures(std::slice::from_ref(&write)),
+        );
+        Ok((
+            quote!({ #reads move || #read }),
+            quote!({ #setup #writes move || { #write } }),
+            quote!(.radio_group(&#signal)),
         ))
     }
 
@@ -242,8 +300,9 @@ impl Generator<'_> {
                 "a list needs the same border on every side",
             ));
         };
+        let border = self.color(border);
         let size = style.font.unwrap_or(16.);
-        let color = style.color.unwrap_or(0);
+        let color = self.color(style.color);
         let background = style.background.unwrap_or(0xffffff);
         let hover = style.hover.unwrap_or(background);
         let accent = style.accent.unwrap_or(0x3b82f6);
@@ -320,20 +379,29 @@ impl Generator<'_> {
         if !node.children.is_empty() {
             // Slot content is a factory so `<slot />` can mount repeatedly
             // (e.g. inside {#if}); each call rebuilds fresh elements.
+            // The component decides the text color around its slot.
             let start = self.statements.len();
+            let inherits = std::mem::replace(&mut self.inherits, true);
+            let around = Style {
+                color: None,
+                ..parent.clone()
+            };
             let children = node
                 .children
                 .iter()
-                .map(|child| self.node(child, parent.clone()))
-                .collect::<Result<Vec<_>>>()?;
+                .map(|child| self.node(child, around.clone()))
+                .collect::<Result<Vec<_>>>();
+            self.inherits = inherits;
+            let children = children?;
             let statements = self.take_since(start);
-            let column = quote!(::fused::prelude::Element::column([#(#children),*],0.));
+            let column = quote!(::fused::prelude::Element::column([#(#children),*],0.).contents());
             let captures = self.captures(&[statements.clone(), column.clone()]);
             fields.push(
-                quote!(__fused_slot: ::std::rc::Rc::new({#captures move||{#statements #column}})),
+                quote!(__fused_slot: ::std::rc::Rc::new({#captures move|__fused_color: ::core::option::Option<u32>|{#statements #column}})),
             );
         }
-        Ok(quote!(#component{#(#fields),*}.build()))
+        let color = self.passed_color(parent.color);
+        Ok(quote!(#component{#(#fields),*}.build_in(#color)))
     }
 
     /// Emit one control-flow child inside a factory so row-local state is
@@ -402,7 +470,7 @@ impl Generator<'_> {
                 return Ok(quote!(
                     ::fused::prelude::Element::keyed(
                         {#capture move||#source}, |#item| #key, #row, #gap,
-                    )
+                    ).contents()
                 ));
             }
             // `{:else}` occupies the same slot as the rows, so the tree depth
@@ -413,7 +481,7 @@ impl Generator<'_> {
             return Ok(quote!(
                 ::fused::prelude::Element::keyed_else(
                     {#capture move||#source}, |#item| #key, #row, #gap, #empty,
-                )
+                ).contents()
             ));
         }
         let mut condition: Expr = self.parse(raw)?;
@@ -423,11 +491,11 @@ impl Generator<'_> {
         let (statements, child) = self.branch(&node.children[0], locals, parent.clone())?;
         let yes = self.factory(&quote!(), statements, child);
         if !has_else {
-            return Ok(quote!(::fused::prelude::Element::when(#test,#yes)));
+            return Ok(quote!(::fused::prelude::Element::when(#test,#yes).contents()));
         }
         let bindings = self.bindings.clone();
         let (statements, child) = self.branch(&node.children[1], bindings, parent.clone())?;
         let no = self.factory(&quote!(), statements, child);
-        Ok(quote!(::fused::prelude::Element::either(#test,#yes,#no)))
+        Ok(quote!(::fused::prelude::Element::either(#test,#yes,#no).contents()))
     }
 }

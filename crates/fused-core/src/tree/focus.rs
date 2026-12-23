@@ -2,7 +2,10 @@
 use super::{Content, Cursor, Element, ImeEvent, KeyEvent, NodeId, PointerEvent, Rect, Ui, field};
 use crate::Key;
 use fused_renderer::Edit;
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 const BLINK: Duration = Duration::from_millis(530);
 const MULTI_CLICK: Duration = Duration::from_millis(400);
@@ -34,6 +37,14 @@ impl Default for Focus {
     }
 }
 
+/// A control that can take focus.
+struct Stop {
+    id: NodeId,
+    /// Group of a radio button.
+    group: Option<usize>,
+    checked: bool,
+}
+
 /// Focus state needed while drawing.
 pub(super) struct Paint {
     pub focus: Option<NodeId>,
@@ -56,16 +67,45 @@ impl Element {
     }
 
     /// Includes `current` even when it is disabled, so Tab continues from it.
-    fn tab_stops(&self, current: Option<NodeId>, out: &mut Vec<NodeId>) {
+    fn stops(&self, current: Option<NodeId>, out: &mut Vec<Stop>) {
         if self.hidden() {
             return;
         }
         if self.focusable() || self.is_control() && current == Some(self.id) {
-            out.push(self.id)
+            let (group, checked) = match &self.content {
+                Content::Check(check) => (
+                    check.radio.as_ref().and_then(|radio| radio.group),
+                    check.on.get(),
+                ),
+                _ => (None, false),
+            };
+            out.push(Stop {
+                id: self.id,
+                group,
+                checked,
+            })
         }
         for child in self.children() {
-            child.tab_stops(current, out)
+            child.stops(current, out)
         }
+    }
+
+    /// Controls in the order of Tab. A group of radio buttons is one stop:
+    /// the focused button, or else the checked one, or else the first.
+    fn tab_stops(&self, current: Option<NodeId>) -> Vec<NodeId> {
+        let mut stops = Vec::new();
+        self.stops(current, &mut stops);
+        let mut groups = BTreeMap::new();
+        for stop in &stops {
+            let Some(group) = stop.group else { continue };
+            let rank = (current == Some(stop.id), stop.checked);
+            let best = groups.entry(group).or_insert((rank, stop.id));
+            if rank > best.0 {
+                *best = (rank, stop.id)
+            }
+        }
+        stops.retain(|stop| stop.group.is_none_or(|group| groups[&group].1 == stop.id));
+        stops.into_iter().map(|stop| stop.id).collect()
     }
 
     pub(super) fn find(&self, id: NodeId) -> Option<&Element> {
@@ -205,8 +245,7 @@ impl Ui {
     }
 
     pub(super) fn step_focus(&mut self, backwards: bool) -> bool {
-        let mut stops = Vec::new();
-        self.root.tab_stops(self.focus.id, &mut stops);
+        let stops = self.root.tab_stops(self.focus.id);
         if stops.is_empty() {
             return false;
         }
@@ -222,6 +261,29 @@ impl Ui {
         // Tab selects a single line, ready to be replaced.
         if !self.focused_multiline() {
             self.edit(Edit::SelectAll);
+        }
+        true
+    }
+
+    /// Choose the next or the previous radio button of the focused group.
+    fn step_radio(&mut self, id: NodeId, backwards: bool) -> bool {
+        let mut stops = Vec::new();
+        self.root.stops(Some(id), &mut stops);
+        let group = stops
+            .iter()
+            .find(|stop| stop.id == id)
+            .and_then(|s| s.group);
+        if group.is_none() {
+            return false;
+        }
+        stops.retain(|stop| stop.group == group);
+        let current = stops.iter().position(|stop| stop.id == id).unwrap_or(0);
+        let step = if backwards { stops.len() - 1 } else { 1 };
+        let next = stops[(current + step) % stops.len()].id;
+        self.focus.ring = true;
+        self.set_focus(Some(next));
+        if let Some(button) = self.root.find_mut(next).and_then(|n| n.button.as_mut()) {
+            fused_reactive::batch(&mut button.action);
         }
         true
     }
@@ -290,6 +352,12 @@ impl Ui {
         }
         if node.is_disabled() {
             return false;
+        }
+        if matches!(&node.content, Content::Check(check) if check.radio.is_some())
+            && matches!(key, Key::Up | Key::Down | Key::Left | Key::Right)
+        {
+            let (id, backwards) = (node.id, matches!(key, Key::Up | Key::Left));
+            return !modifiers.command && self.step_radio(id, backwards);
         }
         if let Some(button) = &mut node.button {
             // Enter does not toggle a checkbox.

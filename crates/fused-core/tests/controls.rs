@@ -355,3 +355,88 @@ fn a_label_focuses_an_input_without_moving_the_caret() {
     type_text(&mut ui, "d");
     assert_eq!(value.get(), "abcd");
 }
+
+fn radio(signal: &Signal<u32>, value: u32) -> Element {
+    let (read, write) = (signal.clone(), signal.clone());
+    Element::radio(
+        move || read.get() == value,
+        CheckboxStyle::default(),
+        move || write.set(value),
+    )
+    .radio_group(signal)
+}
+
+#[test]
+fn radio_buttons_move_with_arrows_and_take_one_tab_stop() {
+    let (size, color) = (Signal::new(2), Signal::new(9));
+    let off = Signal::new(true);
+    let locked = off.clone();
+    let clicks = Rc::new(Cell::new(0));
+    let mut ui = Ui::new(
+        Element::column(
+            [
+                radio(&size, 1),
+                radio(&size, 2),
+                radio(&size, 3).disabled(move || locked.get()),
+                radio(&color, 1),
+                radio(&color, 2),
+                button(&clicks),
+            ],
+            4.,
+        ),
+        0,
+    );
+    ui.layout((300., 300.)).unwrap();
+    let ids: Vec<_> = ui.root().children().iter().map(Element::id).collect();
+    let focused = |ui: &Ui| ids.iter().position(|id| Some(*id) == ui.focused());
+
+    press(&mut ui, Key::Tab, NONE);
+    assert_eq!(focused(&ui), Some(1), "the checked button");
+    // The disabled third button is skipped, and the group wraps around.
+    press(&mut ui, Key::Down, NONE);
+    assert_eq!((focused(&ui), size.get()), (Some(0), 1));
+    off.set(false);
+    press(&mut ui, Key::Up, NONE);
+    assert_eq!((focused(&ui), size.get()), (Some(2), 3));
+    assert!(!press(&mut ui, Key::Enter, NONE));
+
+    press(&mut ui, Key::Tab, NONE);
+    assert_eq!(focused(&ui), Some(3), "the first, since none is checked");
+    assert_eq!(color.get(), 9);
+    press(&mut ui, Key::Space, NONE);
+    assert_eq!(color.get(), 1);
+    press(&mut ui, Key::Tab, NONE);
+    assert_eq!(focused(&ui), Some(5));
+    let shift = Modifiers {
+        shift: true,
+        ..NONE
+    };
+    press(&mut ui, Key::Tab, shift);
+    assert_eq!(focused(&ui), Some(3));
+    press(&mut ui, Key::Tab, shift);
+    assert_eq!(focused(&ui), Some(2));
+}
+
+#[test]
+fn a_checked_radio_button_does_not_report_a_change() {
+    let changes = Rc::new(Cell::new(0));
+    let on = Signal::new(false);
+    let (read, count) = (on.clone(), changes.clone());
+    let mut ui = Ui::new(
+        Element::radio(
+            move || read.get(),
+            CheckboxStyle::default(),
+            move || count.set(count.get() + 1),
+        ),
+        0,
+    );
+    ui.layout((100., 100.)).unwrap();
+    press(&mut ui, Key::Tab, NONE);
+    press(&mut ui, Key::Space, NONE);
+    assert_eq!(changes.get(), 1);
+    assert_eq!(ui.root().checked(), Some(false), "follows the state only");
+    on.set(true);
+    press(&mut ui, Key::Space, NONE);
+    assert_eq!(changes.get(), 1);
+    assert!(!press(&mut ui, Key::Down, NONE), "no group to move in");
+}

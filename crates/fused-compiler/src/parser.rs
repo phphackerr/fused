@@ -31,6 +31,10 @@ pub struct Node<'a> {
     pub placeholder: Option<&'a str>,
     pub submit: Option<&'a str>,
     pub checkbox: bool,
+    /// `<input type="radio" />`.
+    pub radio: bool,
+    /// Signal named by `bind:group` on a radio button.
+    pub group: Option<&'a str>,
     /// Expression of `checked`, or a signal when written as `bind:checked`.
     pub checked: Option<(&'a str, bool)>,
     pub change: Option<&'a str>,
@@ -71,6 +75,8 @@ impl<'a> Node<'a> {
             placeholder: None,
             submit: None,
             checkbox: false,
+            radio: false,
+            group: None,
             checked: None,
             change: None,
             disabled: None,
@@ -89,7 +95,11 @@ impl Node<'_> {
     }
     /// Editable text, with one line or several.
     pub fn is_text_input(&self) -> bool {
-        self.tag == "textarea" || self.tag == "input" && !self.checkbox && !self.range
+        self.tag == "textarea" || self.tag == "input" && !self.is_check() && !self.range
+    }
+    /// A checkbox or a radio button.
+    pub fn is_check(&self) -> bool {
+        self.checkbox || self.radio
     }
     pub fn has_slot(&self) -> bool {
         self.tag == "slot" || self.children.iter().any(Self::has_slot)
@@ -107,7 +117,29 @@ impl Node<'_> {
 impl Node<'_> {
     /// Reject attributes that belong to the other kind of input.
     fn check_input(&self) -> Result<()> {
-        let message = if self.range || self.tag == "select" {
+        let message = if self.radio {
+            if self.value.is_some()
+                || self.placeholder.is_some()
+                || self.submit.is_some()
+                || self.limits.iter().any(Option::is_some)
+                || matches!(self.checked, Some((_, true)))
+            {
+                "a radio button accepts bind:group, value, checked, onchange and disabled"
+            } else {
+                match (self.group, self.checked, self.shown, self.change) {
+                    (Some(_), None, None, _) => {
+                        "bind:group={signal} needs value={expression}, which the button writes"
+                    }
+                    (Some(_), None, Some(_), _) | (None, Some(_), _, Some(_)) => return Ok(()),
+                    (None, Some(_), _, None) => {
+                        "checked={value} needs onchange={handler}; use bind:group to write a signal"
+                    }
+                    _ => "a radio button requires bind:group={signal} or checked={value}",
+                }
+            }
+        } else if self.group.is_some() {
+            "bind:group requires <input type=\"radio\" />"
+        } else if self.range || self.tag == "select" {
             let what = if self.range { "a slider" } else { "<select>" };
             if self.placeholder.is_some() || self.submit.is_some() || self.checked.is_some() {
                 return Err(Error::at(
@@ -403,10 +435,13 @@ impl<'a> Cursor<'a> {
                     "checked" if node.checked.is_none() => {
                         node.checked = Some((self.rust(false)?.trim(), true))
                     }
+                    "group" if tag == "input" && node.group.is_none() => {
+                        node.group = Some(self.rust(false)?.trim())
+                    }
                     _ => {
                         return Err(Error::at(
                             at,
-                            "expected one bind:value or bind:checked on <input>",
+                            "expected one bind:value, bind:checked or bind:group on <input>",
                         ));
                     }
                 }
@@ -430,6 +465,10 @@ impl<'a> Cursor<'a> {
                         "text" => false,
                         "range" => {
                             node.range = true;
+                            false
+                        }
+                        "radio" => {
+                            node.radio = true;
                             false
                         }
                         other => {

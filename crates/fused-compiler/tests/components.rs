@@ -232,7 +232,7 @@ fn slot_inside_control_flow_is_a_factory_call() {
     let compiled = compile_source(source).unwrap();
     syn::parse_file(&compiled.rust).unwrap();
     let compact = compiled.rust.replace(' ', "");
-    assert!(compact.contains("(__fused_slot)()"));
+    assert!(compact.contains("(__fused_slot)(::core::option::Option::None)"));
 }
 
 #[test]
@@ -555,7 +555,26 @@ fn checkboxes_and_disabled_controls_are_generated() {
         ),
         (
             "<input type=\"radio\" bind:checked={on} />",
+            "a radio button accepts",
+        ),
+        (
+            "<input type=\"password\" bind:value={on} />",
             "unsupported input type",
+        ),
+        ("<input type=\"radio\" bind:group={on} />", "needs value="),
+        ("<input type=\"radio\" value={on} />", "requires bind:group"),
+        ("<input type=\"radio\" checked={on} />", "needs onchange"),
+        (
+            "<input type=\"radio\" checked={on} onchange={set} />",
+            "takes an argument",
+        ),
+        (
+            "<input type=\"radio\" bind:group={nope} value={1} />",
+            "state()",
+        ),
+        (
+            "<input type=\"checkbox\" bind:checked={on} bind:group={on} />",
+            "type=\"radio\"",
         ),
         ("<p disabled>x</p>", "button or an input"),
         (
@@ -683,7 +702,7 @@ fn sliders_and_lists_are_generated() {
         ),
         (
             "<input type=\"range\" bind:value={v} /><style>input:hover { background: red; }</style>",
-            "a checkbox or a list",
+            "a radio button or a list",
         ),
     ] {
         let error = failure(&format!("{script}{body}")).to_string();
@@ -703,4 +722,25 @@ fn button_text_can_depend_on_state() {
         rust.contains("Element::bound_button({letn=n.clone();move||format!(\"Sent{}\",n.get())}"),
         "{rust}"
     );
+}
+
+#[test]
+fn radio_buttons_write_their_value() {
+    let script = "<script>let size=state(1); let base=state(1); fn go(){} fn set(v: i32){size = v;}</script>";
+    let code = compile_source(&format!(
+        "{script}<div><input type=\"radio\" bind:group={{size}} value={{base + 1}} onchange={{go}} /><input type=\"radio\" checked={{size == 3}} value={{3}} onchange={{set}} /></div><style>input {{ border-radius: 2px; }}</style>"
+    ))
+    .unwrap();
+    syn::parse_file(&code.rust).unwrap();
+    assert_eq!(code.warnings.len(), 2);
+    let rust = code.rust.replace(' ', "");
+    for part in [
+        "move||size.get()==(base.get()+1)",
+        "size.set(base.get()+1);__fused_change();",
+        ".radio_group(&size)",
+        "move||size.get()==3",
+        "__fused_change(3);",
+    ] {
+        assert!(rust.contains(part), "{part} in {rust}");
+    }
 }

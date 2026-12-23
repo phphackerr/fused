@@ -133,6 +133,8 @@ pub struct Element {
     disabled_style: DisabledStyle,
     /// Clicks on this container act on the first control inside it.
     labels: bool,
+    /// The parent lays out the children of this group as its own.
+    contents: bool,
 }
 
 impl Element {
@@ -177,6 +179,7 @@ impl Element {
             disabled: None,
             disabled_style: DisabledStyle::default(),
             labels: false,
+            contents: false,
         }
     }
 
@@ -271,6 +274,14 @@ impl Element {
         );
 
         group.dimensions(Length::Auto, Length::Auto)
+    }
+
+    /// `display: contents`: the parent container lays out this group's children
+    /// as its own, with its direction, gap and alignment. The group keeps its
+    /// place in the tree but has no box, so its own size and style are ignored.
+    pub fn contents(mut self) -> Self {
+        self.contents = matches!(self.content, Content::Flex { .. });
+        self
     }
 
     /// Uniform logical-pixel padding inside a flex container.
@@ -724,6 +735,7 @@ impl Element {
     fn ring_radius(&self) -> Option<f32> {
         match &self.content {
             Content::Slider(_) | Content::Select(_) => Some(4.),
+            Content::Check(check) => Some(check.radius(self.bounds)),
             _ => self.button.as_ref().map(|button| button.style.radius),
         }
     }
@@ -739,7 +751,11 @@ impl Element {
                 Some(look) => look.background.unwrap_or(button.style.normal),
                 None => button.color(self.bounds),
             };
-            canvas.rounded_rect(self.bounds, button.style.radius, color);
+            let radius = match &self.content {
+                Content::Check(check) => check.radius(self.bounds),
+                _ => button.style.radius,
+            };
+            canvas.rounded_rect(self.bounds, radius, color);
         }
         self.paint_borders(canvas);
         match &self.content {

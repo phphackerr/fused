@@ -1,5 +1,6 @@
 //! Native application lifecycle and layout.
 mod clipboard;
+mod dialog;
 mod input;
 mod keyboard;
 mod layout;
@@ -7,6 +8,7 @@ mod task;
 mod window;
 
 pub use clipboard::{Clipboard, SystemClipboard};
+pub use dialog::FolderDialog;
 pub use fused_renderer::{
     Alignment, Canvas, Image, LineHeight, Rect, Text, TextBlending, TextRendering, TextSmoothing,
 };

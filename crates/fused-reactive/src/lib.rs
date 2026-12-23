@@ -55,6 +55,10 @@ impl<T> Signal<T> {
     {
         self.with(Clone::clone)
     }
+    /// A number that clones share and other live signals do not have.
+    pub fn key(&self) -> usize {
+        Rc::as_ptr(&self.value).addr()
+    }
     /// Notify only when the value changes.
     pub fn set(&self, value: T)
     where

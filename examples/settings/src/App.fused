@@ -1,0 +1,43 @@
+<script>
+    let format = state(crate::Format::Png);
+    let folder = state(None::<std::path::PathBuf>);
+    let folder_name = derived(folder.map_or("Not chosen".to_owned(), |path| path.display().to_string()));
+
+    fn choose() {
+        let mut dialog = FolderDialog::new().title("Save pictures to");
+        if let Some(path) = folder.get() {
+            dialog = dialog.directory(path);
+        }
+        dialog.open().then(move |choice| {
+            if let Ok(Some(path)) = choice {
+                folder = Some(path);
+            }
+        });
+    }
+</script>
+
+<div class="page">
+    <h1>Export pictures</h1>
+    <Section title={"Format".to_owned()}>
+        {#each crate::Format::ALL.to_vec() as kind (*kind)}
+            <Choice kind={kind} bind:format={format} />
+        {/each}
+    </Section>
+    <Section title={"Folder".to_owned()}>
+        <p>{folder_name}</p>
+        <button onclick={choose}>Choose a folder…</button>
+        {#if folder.is_some()}
+            <div class="ready"><span>Ready to save {format.name()} files</span></div>
+        {/if}
+    </Section>
+</div>
+
+<style>
+    .page { width: 100%; height: 100%; padding: 24px; gap: 16px; align-items: stretch; justify-content: start; background: #1d212b; color: #e8ebf2; }
+    h1 { font-size: 24px; }
+    p { font-size: 14px; }
+    button { height: 36px; font-size: 14px; background: #39435a; border-radius: 8px; }
+    button:hover { background: #465270; }
+    .ready { padding: 8px; background: #23483c; border-radius: 8px; }
+    span { font-size: 14px; }
+</style>

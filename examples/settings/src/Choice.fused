@@ -1,0 +1,17 @@
+<script>
+    let kind: crate::Format = prop();
+    let format: crate::Format = binding();
+</script>
+
+<div class="row">
+    <label><input type="radio" bind:group={format} value={kind} /> {kind.name()}</label>
+    <span>{kind.about()}</span>
+</div>
+
+<style>
+    .row { flex-direction: row; justify-content: space-between; }
+    label { font-size: 15px; }
+    input { accent-color: #6d9bff; background: #1d212b; border: 1px solid #67718a; }
+    input:focus { outline-color: #6d9bff; }
+    span { font-size: 13px; color: #9aa3b8; }
+</style>

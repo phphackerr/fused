@@ -1,4 +1,4 @@
-use fused_core::{Application, Element, Ui};
+use fused_core::{Application, Distribution, Element, Length, Overflow, Placement, Ui};
 use fused_reactive::Signal;
 use std::{cell::Cell, rc::Rc};
 
@@ -162,4 +162,88 @@ fn empty_branch_does_not_add_a_gap() {
     visible.set(false);
     ui.prepare().unwrap();
     assert_eq!(ui.root().bounds().height, 48.);
+}
+
+#[test]
+fn a_group_without_a_box_places_children_in_the_parent() {
+    let rows = Signal::new(vec![1, 2]);
+    let shown = Signal::new(true);
+    let line = |height| Element::row([], 0.).sized(None, Some(height));
+    let build = {
+        let (rows, shown) = (rows.clone(), shown.clone());
+        move || {
+            let (rows, shown) = (rows.clone(), shown.clone());
+            let list = Element::keyed(move || rows.get(), |n| *n, move |_| line(10.), 0.);
+            // Nested groups and a group that grows both reach the parent.
+            let nested = Element::when(|| true, move || list_or(&shown, line)).contents();
+            Element::column([list.contents(), nested, line(5.).grow(1.)], 4.)
+                .dimensions(Length::Px(200.), Length::Px(100.))
+                .align_items(Placement::Stretch)
+                .justify_content(Distribution::Start)
+        }
+    };
+    fn list_or(shown: &Signal<bool>, line: fn(f32) -> Element) -> Element {
+        let shown = shown.clone();
+        Element::when(move || shown.get(), move || line(20.)).contents()
+    }
+    let mut ui = Ui::new(build(), 0);
+    ui.layout((200., 100.)).unwrap();
+    let area = |node: &Element| {
+        let b = node.bounds();
+        (b.x, b.y, b.width, b.height)
+    };
+    let get = |ui: &Ui| {
+        let [list, nested, last] = ui.root().children() else {
+            panic!("three children")
+        };
+        (
+            list.children().iter().map(area).collect::<Vec<_>>(),
+            area(list),
+            area(nested),
+            area(last),
+        )
+    };
+    assert_eq!(
+        get(&ui),
+        (
+            vec![(0., 0., 200., 10.), (0., 14., 200., 10.)],
+            (0., 0., 200., 24.),
+            (0., 28., 200., 20.),
+            (0., 52., 200., 48.),
+        )
+    );
+    // Empty groups leave neither a box nor a gap.
+    shown.set(false);
+    rows.set(vec![2]);
+    ui.prepare().unwrap();
+    let (list, _, _, last) = get(&ui);
+    assert_eq!(list, [(0., 0., 200., 10.)]);
+    assert_eq!(last, (0., 14., 200., 86.));
+}
+
+#[test]
+fn a_scrolling_parent_measures_rows_of_a_group_without_a_box() {
+    let rows = Signal::new((0..10).collect::<Vec<_>>());
+    let source = rows.clone();
+    let list = Element::keyed(
+        move || source.get(),
+        |n| *n,
+        |_| Element::row([], 0.).sized(Some(50.), Some(30.)),
+        0.,
+    );
+    let mut ui = Ui::new(
+        Element::column([list.contents()], 0.)
+            .dimensions(Length::Px(100.), Length::Px(100.))
+            .overflow(Overflow::Visible, Overflow::Auto),
+        0,
+    );
+    ui.layout((100., 100.)).unwrap();
+    assert_eq!(ui.root().scroll_limit().1, 200.);
+    ui.pointer(fused_core::PointerEvent::Move(50., 50.));
+    assert!(ui.scroll(0., 40.));
+    assert_eq!(ui.root().children()[0].children()[0].bounds().y, -40.);
+    rows.set(vec![0]);
+    ui.prepare().unwrap();
+    assert_eq!(ui.root().scroll_limit().1, 0.);
+    assert_eq!(ui.root().children()[0].children()[0].bounds().y, 0.);
 }

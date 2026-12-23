@@ -137,12 +137,16 @@ impl Edge {
     }
 
     /// Width and color to paint. A color alone does not create a border.
-    fn resolve(self, text: Option<u32>) -> Option<(f32, u32)> {
+    /// A missing color is the text color that the component inherits.
+    fn resolve(self, text: Option<u32>) -> Option<Paint> {
         let visible = self.visible.unwrap_or(self.width.is_some());
         let width = self.width.unwrap_or(1.);
-        (visible && width > 0.).then(|| (width, self.color.flatten().or(text).unwrap_or(0)))
+        (visible && width > 0.).then(|| (width, self.color.flatten().or(text)))
     }
 }
+
+/// Width and color of an edge.
+type Paint = (f32, Option<u32>);
 
 /// Borders in CSS order: top, right, bottom, left.
 #[derive(Default, Clone, Copy)]
@@ -162,13 +166,13 @@ impl Border {
     }
 
     /// Effective paint for each edge. `text` is the element's text color.
-    pub fn resolve(self, text: Option<u32>) -> [Option<(f32, u32)>; 4] {
+    pub fn resolve(self, text: Option<u32>) -> [Option<Paint>; 4] {
         self.0.map(|edge| edge.resolve(text))
     }
 
     /// The single border of an input, which has one by default. `None` when
     /// the edges differ.
-    pub fn input(self, text: Option<u32>) -> Option<(f32, u32)> {
+    pub fn input(self, text: Option<u32>) -> Option<Paint> {
         let default = Edge {
             width: Some(1.),
             color: Some(Some(0xb8bcc4)),
@@ -178,7 +182,7 @@ impl Border {
         edges
             .iter()
             .all(|edge| *edge == edges[0])
-            .then(|| edges[0].unwrap_or((0., 0)))
+            .then(|| edges[0].unwrap_or((0., Some(0))))
     }
 }
 

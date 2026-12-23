@@ -175,6 +175,9 @@ struct Generator<'a> {
     /// Directory of the component, for files it refers to.
     directory: &'a Path,
     files: Vec<PathBuf>,
+    /// Whether `__fused_color`, the text color around a component or a slot,
+    /// exists where the code is generated.
+    inherits: bool,
 }
 
 /// A handler body waiting for the handlers it calls.
@@ -186,6 +189,24 @@ struct Function {
 }
 
 impl Generator<'_> {
+    /// Text color of an element, which can come from outside the component.
+    fn color(&self, color: Option<u32>) -> TokenStream {
+        match color {
+            Some(color) => quote!(#color),
+            None if self.inherits => quote!(__fused_color.unwrap_or(0)),
+            None => quote!(0u32),
+        }
+    }
+
+    /// The text color handed to a component or a slot, if any rule sets it.
+    fn passed_color(&self, color: Option<u32>) -> TokenStream {
+        match color {
+            Some(color) => quote!(::core::option::Option::Some(#color)),
+            None if self.inherits => quote!(__fused_color),
+            None => quote!(::core::option::Option::None),
+        }
+    }
+
     fn emit(&mut self, at: usize, tokens: TokenStream) {
         self.statements.push((at, tokens));
     }
@@ -474,13 +495,13 @@ impl Generator<'_> {
         if node.tag != "img" && style.fit.is_some() {
             return Err(Error::at(node.offset, "object-fit requires an image"));
         }
-        if !(node.checkbox || node.range || select) && style.accent.is_some() {
+        if !(node.is_check() || node.range || select) && style.accent.is_some() {
             return Err(Error::at(
                 node.offset,
-                "accent-color requires a checkbox, a slider or a list",
+                "accent-color requires a checkbox, a radio button, a slider or a list",
             ));
         }
-        if (node.checkbox || node.range) && style.disabled.color.is_some() {
+        if (node.is_check() || node.range) && style.disabled.color.is_some() {
             return Err(Error::at(
                 node.offset,
                 "a :disabled color requires a button, a list or a text input",
@@ -492,13 +513,13 @@ impl Generator<'_> {
                 "a :disabled slider accepts opacity only",
             ));
         }
-        if !(node.tag == "button" || node.checkbox || select)
+        if !(node.tag == "button" || node.is_check() || select)
             && (style.hover.is_some() || style.active.is_some())
         {
             return Err(Error::at(
                 node.offset,
                 format!(
-                    ":hover and :active require a button, a checkbox or a list, found <{}>",
+                    ":hover and :active require a button, a checkbox, a radio button or a list, found <{}>",
                     node.tag
                 ),
             ));
@@ -517,6 +538,12 @@ impl Generator<'_> {
                 ),
             ));
         }
+        if node.radio && style.radius.is_some() {
+            self.warnings.push(Error::at(
+                node.offset,
+                "border-radius has no effect on a radio button, which is always round",
+            ));
+        }
         let id = format_ident!("__fused_node_{}", self.next);
         self.next += 1;
         let width = dimension(style.width);
@@ -525,13 +552,14 @@ impl Generator<'_> {
         if node.tag != "div" && (style.overflow_x.is_some() || style.overflow_y.is_some()) {
             return Err(Error::at(node.offset, "overflow requires a div"));
         }
-        let color = style.color.unwrap_or(0);
+        let color = self.color(style.color);
         let element = quote!(::fused::prelude::Element);
         let mut at = node.offset;
         let mut code = if let Some(directive) = node.directive {
             self.control(node, directive, parent)?
         } else if node.tag == "slot" {
-            quote!((__fused_slot)())
+            let color = self.passed_color(style.color);
+            quote!((__fused_slot)(#color))
         } else if node.tag.as_bytes()[0].is_ascii_uppercase() {
             self.component(node, parent)?
         } else if node.is_container() {
@@ -587,7 +615,7 @@ impl Generator<'_> {
             quote!(#code.dimensions(#width,#height) #label)
         } else if node.tag == "img" {
             self.image(node, &style)?
-        } else if node.checkbox {
+        } else if node.is_check() {
             self.checkbox(node, &style)?
         } else if node.range {
             self.slider(node, &style)?
@@ -745,7 +773,7 @@ impl Generator<'_> {
             code = quote!(#code.grow(#grow));
         }
         if let Some(width) = style.outline_width.filter(|width| *width > 0.) {
-            let color = style.outline_color.or(style.color).unwrap_or(0);
+            let color = self.color(style.outline_color.or(style.color));
             code = quote!(#code.outline_box(#width,#color));
         }
         // Text properties restyle label content; they are rejected on
@@ -784,10 +812,12 @@ impl Generator<'_> {
                 if let Some((width, color)) = edges[0]
                     && edges.iter().all(|edge| *edge == edges[0])
                 {
+                    let color = self.color(color);
                     code = quote!(#code.bordered(#width,#color));
                 } else {
                     let edges = edges.map(|edge| match edge {
                         Some((width, color)) => {
+                            let color = self.color(color);
                             quote!(::core::option::Option::Some((#width,#color)))
                         }
                         None => quote!(::core::option::Option::None),
@@ -864,6 +894,7 @@ pub(crate) fn generate(
         warnings: Vec::new(),
         directory,
         files: Vec::new(),
+        inherits: name.is_some(),
     };
     g.script(c.script)?;
     let init = g.bindings.handlers.contains_key("init");
@@ -873,7 +904,7 @@ pub(crate) fn generate(
         let props = format_ident!("__Fused{}", name);
         let (slot, unpack) = if c.root.has_slot() {
             (
-                quote!(__fused_slot: ::std::rc::Rc<dyn Fn() -> ::fused::prelude::Element>),
+                quote!(__fused_slot: ::std::rc::Rc<dyn Fn(::core::option::Option<u32>) -> ::fused::prelude::Element>),
                 "let __fused_slot=self.__fused_slot;",
             )
         } else {
@@ -892,7 +923,9 @@ pub(crate) fn generate(
         );
         (
             format!(
-                "{fields} {ALLOW} impl {props} {{ fn build(self) -> ::fused::prelude::Element {{ {unpack}"
+                "{fields} {ALLOW} impl {props} {{ \
+                 #[allow(dead_code)] fn build(self) -> ::fused::prelude::Element {{ self.build_in(::core::option::Option::None) }} \
+                 fn build_in(self, __fused_color: ::core::option::Option<u32>) -> ::fused::prelude::Element {{ {unpack}"
             ),
             "}}",
         )

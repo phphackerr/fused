@@ -124,6 +124,16 @@ fn measure_image(
     }
 }
 
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect {
+        x,
+        y,
+        width: (a.x + a.width).max(b.x + b.width) - x,
+        height: (a.y + a.height).max(b.y + b.height) - y,
+    }
+}
+
 impl Element {
     pub(super) fn needs_measure(&self) -> bool {
         self.needs_layout_with_clip(false)
@@ -486,13 +496,66 @@ impl Element {
                     top: length(padding[0]),
                     bottom: length(padding[2]),
                 };
-                let ids = children
-                    .iter()
+                let mut boxes = Vec::with_capacity(children.len());
+                self.boxes(&mut boxes);
+                let ids = boxes
+                    .into_iter()
                     .map(|child| child.insert(tree, *row))
                     .collect::<Result<Vec<_>, _>>()?;
                 tree.new_with_children(style, &ids)
             }
         }
+    }
+
+    /// Elements that this container lays out: its children, with the children
+    /// of a group without a box in place of the group.
+    fn boxes<'a>(&'a self, out: &mut Vec<&'a Element>) {
+        for child in self.children() {
+            if !child.contents {
+                out.push(child)
+            } else if !child.hidden() {
+                child.boxes(out)
+            }
+        }
+    }
+
+    /// Place children in the order of `boxes`.
+    fn place_children(
+        children: &mut [Element],
+        ids: &mut impl Iterator<Item = taffy::NodeId>,
+        tree: &Tree,
+        origin: (f32, f32),
+        fonts: &mut Typesetter,
+    ) -> Result<(), taffy::TaffyError> {
+        for child in children {
+            if !child.contents {
+                let id = ids.next().expect("one layout node for each box");
+                child.apply_layout(tree, id, origin, fonts)?;
+                continue;
+            }
+            child.bounds = Rect {
+                x: origin.0,
+                y: origin.1,
+                ..Default::default()
+            };
+            if child.hidden() {
+                continue;
+            }
+            if let Some(mount) = child.mount.take() {
+                child.cleanup = Some(mount())
+            }
+            if let Content::Flex { children, .. } = &mut child.content {
+                Self::place_children(children, ids, tree, origin, fonts)?;
+                // Report the area that the children cover.
+                child.bounds = children
+                    .iter()
+                    .filter(|child| !child.hidden())
+                    .map(|child| child.bounds)
+                    .reduce(union)
+                    .unwrap_or(child.bounds);
+            }
+        }
+        Ok(())
     }
 
     fn apply_layout(
@@ -527,8 +590,8 @@ impl Element {
             } => {
                 let mut extent = (0_f32, 0_f32);
                 let ids = tree.children(id)?;
-                for (child, node) in ids.iter().zip(children.iter()) {
-                    if node.hidden() {
+                for child in &ids {
+                    if tree.style(*child)?.display == Display::None {
                         continue;
                     }
                     let l = tree.layout(*child)?;
@@ -544,9 +607,7 @@ impl Element {
                     self.bounds.x - self.scroll.offset.0,
                     self.bounds.y - self.scroll.offset.1,
                 );
-                for (child, id) in children.iter_mut().zip(ids) {
-                    child.apply_layout(tree, id, origin, fonts)?
-                }
+                Self::place_children(children, &mut ids.into_iter(), tree, origin, fonts)?
             }
             _ => {}
         }
