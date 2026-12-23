@@ -17,3 +17,7 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo +stable test --workspace --all-targets --all-features --locked
+        env:
+          # The software driver on this machine crashes while drawing. Windows has
+          # no Metal, so tests find no GPU and skip the pictures. Run them locally.
+          WGPU_BACKEND: metal

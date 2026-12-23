@@ -29,6 +29,7 @@ Work that was postponed or left out on purpose. Remove an item when it lands. La
 - [ ] VS Code extension: highlighting and errors in `.fused` files
 - [ ] Language server
 - [ ] Check a full build of a project made by `fused new` without `--path`
+- [ ] Draw pictures in CI again. The software driver on `windows-latest` crashes with an access violation, so `WGPU_BACKEND` turns those tests off there.
 
 ## Editor and terminal
 
