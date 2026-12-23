@@ -92,9 +92,9 @@ fn text_align(value: TextAlign) -> TokenStream {
 fn leading(value: Leading) -> TokenStream {
     match value {
         Leading::Ratio(ratio) => {
-            quote!(::fused::prelude::LineHeight::FontSizeRelative(#ratio))
+            quote!(::fused::prelude::Leading::Ratio(#ratio))
         }
-        Leading::Absolute(px) => quote!(::fused::prelude::LineHeight::Absolute(#px)),
+        Leading::Absolute(px) => quote!(::fused::prelude::Leading::Absolute(#px)),
     }
 }
 

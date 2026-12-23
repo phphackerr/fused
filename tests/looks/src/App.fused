@@ -32,7 +32,7 @@
     .sky { position: absolute; inset: 0; }
     .plate, .blood { width: 160px; height: 40px; }
     .plate { background: rgba(255, 0, 0, 0.5); border-radius: 12px; corner-shape: bevel; border: 1px solid #ffffff40; }
-    .faint { opacity: 0.5; }
+    .faint { opacity: 0.5; line-height: 18px; }
     button { width: 80px; height: 26px; background: #333333; }
     .blood { border-radius: 10px; corner-shape: bevel; background: linear-gradient(#ff0000, #000000); border: 1px solid #ff8080; transition: 0.2s; }
     .blood:hover { background: linear-gradient(#00ff00, #000000); border-color: #ffffff; }

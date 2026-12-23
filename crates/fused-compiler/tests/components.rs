@@ -384,7 +384,7 @@ fn css_box_text_and_border_properties_compile() {
         ".text_align(::fused::prelude::TextAlign::Center)",
         ".font_weight(700f32)",
         ".font_family(\"SegoeUI\")",
-        ".line_height(::fused::prelude::LineHeight::FontSizeRelative(1.5f32))",
+        ".line_height(::fused::prelude::Leading::Ratio(1.5f32))",
         ".letter_spacing(0.5f32)",
         ".text_decoration(true,true)",
         ".text_nowrap()",
