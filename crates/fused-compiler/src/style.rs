@@ -96,12 +96,14 @@ impl Margin {
         }
     }
     /// Resolved sides in CSS order: top, right, bottom, left.
+    /// A side without a rule is zero, not `auto`, which would absorb free space.
     pub fn resolve(self) -> [Length; 4] {
+        let zero = Length::Px(0.);
         [
-            self.top.unwrap_or_default(),
-            self.right.unwrap_or_default(),
-            self.bottom.unwrap_or_default(),
-            self.left.unwrap_or_default(),
+            self.top.unwrap_or(zero),
+            self.right.unwrap_or(zero),
+            self.bottom.unwrap_or(zero),
+            self.left.unwrap_or(zero),
         ]
     }
 }

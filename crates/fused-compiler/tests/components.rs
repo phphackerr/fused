@@ -326,6 +326,19 @@ fn flex_placement_padding_grow_and_border_compile() {
 }
 
 #[test]
+fn a_margin_on_one_side_leaves_the_others_at_zero() {
+    let margin = |css: &str| {
+        let source = format!("<p>hi</p><style>p {{ {css} }}</style>");
+        let code = compile_source(&source).unwrap().rust.replace(' ', "");
+        let (_, rest) = code.split_once(".margin(").unwrap();
+        rest.replace("::fused::prelude::Length::", "")
+    };
+    assert!(margin("margin-top: 14px;").starts_with("Px(14f32),Px(0f32),Px(0f32),Px(0f32))"));
+    // The usual way to push an element to the right.
+    assert!(margin("margin-left: auto;").starts_with("Px(0f32),Px(0f32),Px(0f32),Auto)"));
+}
+
+#[test]
 fn css_box_text_and_border_properties_compile() {
     let source = r#"<div class="box"><p class="t">hi</p><span class="x">yo</span></div>
     <style>
