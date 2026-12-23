@@ -48,7 +48,7 @@ impl<T: Copy + Default + PartialEq + 'static> Binding<T> {
         self.state.borrow().value
     }
 
-    fn new(read: impl Fn() -> T + 'static) -> Self {
+    pub fn new(read: impl Fn() -> T + 'static) -> Self {
         let state = Rc::new(RefCell::new(BindingState::default()));
         let target = state.clone();
         let watch = Subscription::new(move || {

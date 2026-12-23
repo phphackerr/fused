@@ -42,7 +42,7 @@ fn unsupported_inputs_are_diagnostics() {
         "<p>{1 + }</p>",
         "<button onclick={missing}>go</button>",
         "<p>ok</p><style>p { width: 25vw; }</style>",
-        "<p>ok</p><style>p { color: transparent; }</style>",
+        "<p>ok</p><style>p { color: currentcolor; }</style>",
         "<script>let x=state(0);",
         "<div><p>{foo</p></div>",
         "<p>first</p><p>second</p>",
@@ -663,7 +663,10 @@ fn images_are_measured_and_included() {
             "<img src=\"tests/none.png\" />",
             "cannot use image `tests/none.png`",
         ),
-        ("<img src=\"tests/components.rs\" />", "only PNG and JPEG"),
+        (
+            "<img src=\"tests/components.rs\" />",
+            "only PNG, JPEG and WebP",
+        ),
         ("<img src={path} />", "in quotes"),
         (
             "<p>x</p><style>p { object-fit: cover; }</style>",
@@ -741,7 +744,7 @@ fn button_text_can_depend_on_state() {
     syn::parse_file(&code.rust).unwrap();
     let rust = code.rust.replace(' ', "");
     assert!(
-        rust.contains("Element::bound_button({letn=n.clone();move||format!(\"Sent{}\",n.get())}"),
+        rust.contains("Element::bound_text({letn=n.clone();move||format!(\"Sent{}\",n.get())}"),
         "{rust}"
     );
 }
@@ -765,4 +768,73 @@ fn radio_buttons_write_their_value() {
     ] {
         assert!(rust.contains(part), "{part} in {rust}");
     }
+}
+
+#[test]
+fn looks_that_an_element_cannot_have_are_diagnostics() {
+    let script = "<script>let on=state(false); let v=state(1.); fn go(){}</script>";
+    let button = "<button onclick={go}>x</button>";
+    let slider = "<input type=\"range\" bind:value={v} />";
+    for (body, style, message) in [
+        (
+            button,
+            "button:checked { color: red; }",
+            ":checked requires",
+        ),
+        (button, "button { transition: width 1s; }", "transition"),
+        (
+            button,
+            "button { animation: grow 1s; }",
+            "no @keyframes grow",
+        ),
+        (
+            button,
+            "button:hover { transform: rotate(2deg); }",
+            "transform",
+        ),
+        (
+            "<p>x</p>",
+            "p::checkmark { color: red; }",
+            "::checkmark requires",
+        ),
+        (
+            slider,
+            "input { background: linear-gradient(red, blue); }",
+            "not a gradient",
+        ),
+        (
+            slider,
+            "input:disabled { transform: scale(2); }",
+            "a transform in a state",
+        ),
+        (
+            "<p>x</p>",
+            "@keyframes a { from { width: 1px; } } p { animation: a 1s; }",
+            "unsupported CSS in @keyframes",
+        ),
+        (
+            "<input type=\"range\" switch bind:value={v} />",
+            "",
+            "switch requires",
+        ),
+        ("<canvas />", "", "<canvas> requires"),
+        (
+            "<p>x</p>",
+            "p { background: conic-gradient(red, blue); }",
+            "conic",
+        ),
+    ] {
+        let source = format!("{script}{body}<style>{style}</style>");
+        let error = failure(&source).to_string();
+        assert!(error.contains(message), "{body} {style}: {error}");
+    }
+}
+
+#[test]
+fn one_rule_can_have_several_selectors() {
+    let output = compile_source("<div><p class=\"a\">x</p><h1>y</h1></div><style>.a, h1 { color: #112233; } .b, p { padding: 3px; }</style>").unwrap();
+    let code = output.rust.replace(' ', "");
+    assert_eq!(code.matches("1122867u32").count(), 2);
+    assert!(code.contains(".padded_sides(3f32,3f32,3f32,3f32)"));
+    assert_eq!(output.warnings.len(), 1, "nothing has the class b");
 }

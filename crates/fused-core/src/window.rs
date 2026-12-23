@@ -6,7 +6,7 @@ use fused_renderer::{Canvas, Image, Rect, RenderError, Renderer, TextRendering};
 use std::{
     cell::RefCell,
     sync::{Arc, Weak},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use winit::{
     application::ApplicationHandler,
@@ -180,15 +180,39 @@ pub fn show_window() {
 /// Lay out and draw an application without a window, for example in a test.
 /// Returns RGBA pixels of the whole picture, or `None` without a suitable GPU.
 /// `size` is in logical pixels, so the picture is `scale` times larger.
+///
+/// Transitions and animations are over in the picture. [`snapshot_at`] shows
+/// them on their way.
 pub fn snapshot(
     app: &mut impl Application,
     size: (u32, u32),
     scale: f64,
 ) -> Result<Option<Snapshot>, WindowError> {
+    picture(app, size, scale, None)
+}
+
+/// Like [`snapshot`], some seconds after the window would have opened. An
+/// element begins to move at the time of the first picture that shows it.
+pub fn snapshot_at(
+    app: &mut impl Application,
+    size: (u32, u32),
+    scale: f64,
+    seconds: f64,
+) -> Result<Option<Snapshot>, WindowError> {
+    picture(app, size, scale, Some(seconds))
+}
+
+fn picture(
+    app: &mut impl Application,
+    size: (u32, u32),
+    scale: f64,
+    time: Option<f64>,
+) -> Result<Option<Snapshot>, WindowError> {
     app.layout((size.0 as f32, size.1 as f32))?;
     app.prepare()?;
     let mut canvas = Canvas::default();
     canvas.begin(scale, app.background());
+    canvas.set_time(time);
     canvas.set_text_rendering(app.text_rendering());
     app.draw(&mut canvas);
     let pixels = |side: u32| (f64::from(side) * scale).round().max(1.) as u32;
@@ -209,8 +233,17 @@ pub struct Snapshot {
     pub pixels: Vec<u8>,
 }
 
+/// Shortest time between the frames of an animation. A screen with a higher
+/// rate shows each frame more than once, which saves the battery.
+const FRAME: Duration = Duration::from_millis(10);
+
 struct Host<A> {
     app: A,
+    opened: Instant,
+    /// When an animation needs its next frame.
+    next_frame: Option<Instant>,
+    /// The window is hidden, so nothing has to move.
+    hidden: bool,
     options: WindowOptions,
     displayed_title: Option<String>,
     active: Option<(Arc<Window>, Renderer)>,
@@ -234,6 +267,9 @@ pub fn run(
 pub fn run_with(options: WindowOptions, app: impl Application) -> Result<(), WindowError> {
     let mut host = Host {
         app,
+        opened: Instant::now(),
+        next_frame: None,
+        hidden: false,
         options,
         displayed_title: None,
         active: None,
@@ -312,7 +348,8 @@ impl<A: Application> Host<A> {
             events.exit();
         }
         let last = commands.iter().rev().find(|c| **c != Command::Close);
-        window.set_visible(last != Some(&Command::Hide));
+        self.hidden = last == Some(&Command::Hide);
+        window.set_visible(!self.hidden);
         self.ime = None;
         self.active = Some((window, renderer));
         Ok(())
@@ -325,8 +362,13 @@ impl<A: Application> Host<A> {
         for command in COMMANDS.take() {
             match command {
                 Command::Close => events.exit(),
-                Command::Hide => window.set_visible(false),
+                Command::Hide => {
+                    self.hidden = true;
+                    self.next_frame = None;
+                    window.set_visible(false)
+                }
                 Command::Show => {
+                    self.hidden = false;
                     window.set_visible(true);
                     window.set_minimized(false);
                     window.focus_window();
@@ -370,12 +412,19 @@ impl<A: Application> Host<A> {
                 }
                 self.canvas
                     .begin(window.scale_factor(), self.app.background());
+                let now = Instant::now();
+                let time = now.duration_since(self.opened).as_secs_f64();
+                self.canvas.set_time(Some(time));
                 self.canvas.set_text_rendering(self.app.text_rendering());
                 self.app.draw(&mut self.canvas);
                 window.pre_present_notify();
-                if !renderer.present(&self.canvas, size.width, size.height)? {
-                    window.request_redraw()
-                }
+                let shown = renderer.present(&self.canvas, size.width, size.height)?;
+                // A covered window can refuse every frame, so do not insist.
+                let wait = self.canvas.next_frame().or((!shown).then_some(0.));
+                let wait = wait.and_then(|wait| Duration::try_from_secs_f32(wait).ok());
+                self.next_frame = wait
+                    .filter(|_| !self.hidden)
+                    .map(|wait| now + wait.max(FRAME));
                 None
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -524,12 +573,14 @@ impl<A: Application> ApplicationHandler for Host<A> {
     }
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
         if let (StartCause::ResumeTimeReached { .. }, Some((window, _))) = (cause, &self.active) {
+            self.next_frame = None;
             window.request_redraw()
         }
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         self.obey(events);
-        events.set_control_flow(match self.app.next_frame() {
+        let next = self.app.next_frame().into_iter().chain(self.next_frame);
+        events.set_control_flow(match next.min() {
             Some(time) if self.active.is_some() => ControlFlow::WaitUntil(time),
             _ => ControlFlow::Wait,
         });

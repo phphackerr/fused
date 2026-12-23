@@ -1,9 +1,12 @@
 use crate::{
     Error, Output, Result,
     parser::{Component, Node, Part},
-    style::{Rules, Style},
+    style::{Look, Rules, Style},
 };
-use fused_style::{Distribution, Leading, Length, ObjectFit, Overflow, Placement, TextAlign, Wrap};
+use fused_style::{
+    Distribution, GradientShape, Leading, Length, ObjectFit, Overflow, Paint, Placement, TextAlign,
+    Wrap,
+};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use std::{
@@ -12,6 +15,7 @@ use std::{
 };
 use syn::{Expr, Item, Pat, Stmt, spanned::Spanned, visit_mut::VisitMut};
 mod component;
+mod effects;
 mod handler;
 mod image;
 mod printer;
@@ -427,7 +431,9 @@ impl Generator<'_> {
     fn expression(&mut self, node: &Node, parent: Style) -> Result<(Ident, usize, TokenStream)> {
         let style = self.rules.resolve(node, parent.clone());
         let container_only = |set: bool, what: &str| {
-            (!node.is_container() && set)
+            // Only a button that holds elements arranges them, but this can come from a class
+            // that is shared with such a button.
+            (!node.is_container() && node.tag != "button" && set)
                 .then(|| Error::at(node.offset, format!("{what} requires a div or a label")))
         };
         if let Some(error) = container_only(
@@ -441,7 +447,10 @@ impl Generator<'_> {
         ) {
             return Err(error);
         }
-        if !node.is_container() && (style.align.is_some() || style.justify.is_some()) {
+        if !node.is_container()
+            && node.tag != "button"
+            && (style.align.is_some() || style.justify.is_some())
+        {
             return Err(Error::at(
                 node.offset,
                 "align-items and justify-content require a div or a label",
@@ -449,10 +458,12 @@ impl Generator<'_> {
         }
         let text_input = node.is_text_input();
         let select = node.tag == "select";
-        if !(node.is_container() || text_input || select) && style.padding.any() {
+        self.check_looks(node, &style)?;
+        let text = matches!(node.tag, "p" | "span" | "h1" | "button");
+        if !(node.is_container() || text_input || select || text) && style.padding.any() {
             return Err(Error::at(
                 node.offset,
-                "padding requires a div, a label, a list or a text input",
+                "padding requires a div, text, a button, a list or a text input",
             ));
         }
         if (node.is_container() || matches!(node.tag, "input" | "textarea" | "select" | "img"))
@@ -501,31 +512,9 @@ impl Generator<'_> {
                 "accent-color requires a checkbox, a radio button, a slider or a list",
             ));
         }
-        if (node.is_check() || node.range) && style.disabled.color.is_some() {
-            return Err(Error::at(
-                node.offset,
-                "a :disabled color requires a button, a list or a text input",
-            ));
-        }
-        if node.range && style.disabled.background.is_some() {
-            return Err(Error::at(
-                node.offset,
-                "a :disabled slider accepts opacity only",
-            ));
-        }
-        if !(node.tag == "button" || node.is_check() || select)
-            && (style.hover.is_some() || style.active.is_some())
-        {
-            return Err(Error::at(
-                node.offset,
-                format!(
-                    ":hover and :active require a button, a checkbox, a radio button or a list, found <{}>",
-                    node.tag
-                ),
-            ));
-        }
         if !matches!(node.tag, "button" | "input" | "textarea" | "select" | "img")
             && style.background.is_none()
+            && !style.border.resolve(None).iter().any(Option::is_some)
             && style.overflow_x.is_none()
             && style.overflow_y.is_none()
             && style.radius.is_some_and(|radius| radius > 0.)
@@ -549,8 +538,15 @@ impl Generator<'_> {
         let width = dimension(style.width);
         let size = style.font.unwrap_or(16.);
         let height = dimension(style.height);
-        if node.tag != "div" && (style.overflow_x.is_some() || style.overflow_y.is_some()) {
-            return Err(Error::at(node.offset, "overflow requires a div"));
+        if node.tag != "div"
+            && (style.overflow_x.is_some()
+                || style.overflow_y.is_some()
+                || style.scrollbar.is_some())
+        {
+            return Err(Error::at(
+                node.offset,
+                "overflow and scrollbar-color require a div",
+            ));
         }
         let color = self.color(style.color);
         let element = quote!(::fused::prelude::Element);
@@ -571,7 +567,8 @@ impl Generator<'_> {
                 .collect::<Result<Vec<_>>>()?;
             // A label is a row with a small gap, like a box next to its text.
             let gap = style.gap.unwrap_or(if label { 8. } else { 0. });
-            let group = if style.row.unwrap_or(label) {
+            // A button is as wide as an icon next to its text.
+            let group = if style.row.unwrap_or(label || node.tag == "button") {
                 quote!(row)
             } else {
                 quote!(column)
@@ -602,17 +599,26 @@ impl Generator<'_> {
             if (column, row) != (gap, gap) {
                 code = quote!(#code.gap_axes(#column,#row));
             }
-            if let Some(background) = style.background {
-                let radius = style.radius.unwrap_or_default();
-                code = quote!(#code.surface(#background,#radius));
+            if node.tag == "button" {
+                let press = self.press(at, node, &style)?;
+                code = quote!(#code #press);
+            } else if let Some(background) = effects::background(&style) {
+                code = quote!(#code #background);
+            } else if let Some(radius) = style.radius {
+                code = quote!(#code.rounded(#radius));
             }
             if style.overflow_x.is_some() || style.overflow_y.is_some() {
                 let x = overflow(style.overflow_x);
                 let y = overflow(style.overflow_y);
                 code = quote!(#code.overflow(#x,#y));
             }
+            if let Some(color) = style.scrollbar {
+                code = quote!(#code.scrollbar_color(#color));
+            }
             let label = label.then(|| quote!(.labelled()));
             quote!(#code.dimensions(#width,#height) #label)
+        } else if node.tag == "canvas" {
+            self.canvas(node, &style)?
         } else if node.tag == "img" {
             self.image(node, &style)?
         } else if node.is_check() {
@@ -650,49 +656,46 @@ impl Generator<'_> {
             let pattern = pattern.trim();
             let format_pattern = format_pattern.trim();
             if node.tag == "button" {
-                let action = self.plain_action(
-                    at,
-                    node.click.unwrap_or_default(),
-                    "button needs onclick={handler} with a declared function",
-                )?;
-                let outline = style.outline.map(|color| quote!(.outline(#color)));
-                let normal = style.background.unwrap_or(0xe4492b);
-                let hover = style.hover.unwrap_or(normal);
-                let pressed = style.active.unwrap_or(hover);
-                let radius = style.radius.unwrap_or_default();
-                let look = quote!(::fused::prelude::ButtonStyle{normal:#normal,hover:#hover,pressed:#pressed,radius:#radius});
-                let button = if expressions.is_empty() {
-                    quote!(#element::button(#pattern,#size,#color,(0.,0.),#look,#action))
+                let press = self.press(at, node, &style)?;
+                let label = if expressions.is_empty() {
+                    quote!(#element::label(#pattern,#size,#color,(0.,0.)))
                 } else {
                     let captures = reads.capture();
                     let text = interpolate(&expressions, format_pattern);
-                    quote!(#element::bound_button({#captures move||#text},#size,#color,(0.,0.),#look,#action))
+                    quote!(#element::bound_text({#captures move||#text},#size,#color,(0.,0.)))
                 };
-                quote!(#button.dimensions(#width,#height) #outline)
+                quote!(#label #press.dimensions(#width,#height))
             } else {
-                let mut code = if expressions.is_empty() {
+                let code = if expressions.is_empty() {
                     quote!(#element::label(#pattern,#size,#color,(0.,0.)).dimensions(#width,#height))
                 } else {
                     let captures = reads.capture();
                     let text = interpolate(&expressions, format_pattern);
                     quote!({#captures #element::bound_text(move||#text,#size,#color,(0.,0.)).dimensions(#width,#height)})
                 };
-                if let Some(background) = style.background {
-                    let radius = style.radius.unwrap_or_default();
-                    code = quote!(#code.surface(#background,#radius));
-                }
-                code
+                let background = effects::background(&style);
+                quote!(#code #background)
             }
         };
+        if text && !node.is_container() && style.padding.any() {
+            let padding = style.padding.resolve();
+            code = quote!(#code.padded_sides(#(#padding),*));
+        }
         if let Some(disabled) = node.disabled {
-            let disabled = self.disabled(disabled, &style)?;
+            let disabled = self.disabled(node, disabled, &style)?;
             code = quote!(#code #disabled);
         }
+        let effects = self.effects(node, &style)?;
+        code = quote!(#code #effects);
         // Box-level properties apply to every element kind.
         if node.inset.iter().any(Option::is_some) {
             let mut reads = Reads::new(&self.bindings);
             let mut sides = Vec::with_capacity(4);
-            for (dynamic, fallback) in node.inset.into_iter().zip(style.inset.resolve(Length::Auto)) {
+            for (dynamic, fallback) in node
+                .inset
+                .into_iter()
+                .zip(style.inset.resolve(Length::Auto))
+            {
                 if let Some(raw) = dynamic {
                     let mut expr = syn::parse_str(raw).map_err(|e| {
                         Error::at(self.offset(raw), format!("invalid inset expression: {e}"))
@@ -881,10 +884,17 @@ pub(crate) fn generate(
         c.style,
         c.style.as_ptr() as usize - source.as_ptr() as usize,
     )?;
-    let background = rules
-        .resolve(&c.root, Style::default())
-        .background
-        .unwrap_or(0xffffff);
+    let background =
+        rules
+            .resolve(&c.root, Style::default())
+            .background
+            .map_or(0xffffff, |paint| match paint {
+                Paint::Color(color) => color & 0xffffff,
+                // Only seen where the root does not reach the edge of the window.
+                Paint::Gradient(gradient) => {
+                    gradient.stops.last().map_or(0, |stop| stop.1 & 0xffffff)
+                }
+            });
     let mut g = Generator {
         source,
         rules,

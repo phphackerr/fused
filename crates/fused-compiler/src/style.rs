@@ -1,12 +1,18 @@
 use crate::{Error, Result, parser::Node};
-use fused_style::{Distribution, Leading, Length, ObjectFit, Overflow, Placement, TextAlign, Wrap};
+use fused_style::{
+    Distribution, Leading, Length, ObjectFit, Overflow, Paint as Fill, Placement, TextAlign, Wrap,
+};
 use lightningcss::{
     rules::CssRule,
     stylesheet::{PrinterOptions, StyleSheet},
-    traits::{Parse, ToCss},
-    values::color::CssColor,
+    traits::ToCss,
 };
-use std::cell::Cell;
+use std::{cell::Cell, collections::BTreeMap};
+
+mod gradient;
+mod motion;
+use gradient::{color, paint};
+pub use motion::{Animation, Frame, Transition};
 
 /// Per-side padding; each side is optional so longhands merge across rules.
 #[derive(Default, Clone, Copy)]
@@ -199,6 +205,7 @@ pub struct Style {
     pub max_width: Option<Length>,
     pub max_height: Option<Length>,
     pub margin: Margin,
+    pub scrollbar: Option<u32>,
     pub overflow_x: Option<Overflow>,
     pub overflow_y: Option<Overflow>,
     pub font: Option<f32>,
@@ -219,9 +226,21 @@ pub struct Style {
     pub display_none: Option<bool>,
     pub radius: Option<f32>,
     pub color: Option<u32>,
-    pub background: Option<u32>,
-    pub hover: Option<u32>,
-    pub active: Option<u32>,
+    pub background: Option<Fill>,
+    pub hover: Look,
+    pub active: Look,
+    pub checked: Look,
+    /// Color of the mark in a checkbox, or of the thumb of a switch.
+    pub mark: Option<u32>,
+    /// Color of the thumb of a slider.
+    pub thumb: Option<u32>,
+    /// The track of a slider behind its thumb.
+    pub fill: Option<Fill>,
+    /// `corner-shape: bevel`.
+    pub cut: Option<bool>,
+    pub opacity: Option<f32>,
+    pub transition: Option<Option<Transition>>,
+    pub animation: Option<Option<Animation>>,
     pub focus: Option<u32>,
     pub outline: Option<u32>,
     pub accent: Option<u32>,
@@ -240,41 +259,73 @@ pub struct Style {
     pub text_nowrap: Option<bool>,
 }
 
+/// What a control looks like in one of its states.
+#[derive(Default, Clone, PartialEq)]
+pub struct Look {
+    pub background: Option<Fill>,
+    pub color: Option<u32>,
+    pub border: Option<u32>,
+    pub scale: Option<f32>,
+}
+
+impl Look {
+    fn overlay(self, over: &Self) -> Self {
+        Self {
+            background: over.background.clone().or(self.background),
+            color: over.color.or(self.color),
+            border: over.border.or(self.border),
+            scale: over.scale.or(self.scale),
+        }
+    }
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
 /// Properties of a `:disabled` rule.
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct Disabled {
     pub opacity: Option<f32>,
-    pub background: Option<u32>,
-    pub color: Option<u32>,
+    pub look: Look,
 }
 
 impl Disabled {
-    fn overlay(self, over: Self) -> Self {
+    fn overlay(self, over: &Self) -> Self {
         Self {
             opacity: over.opacity.or(self.opacity),
-            background: over.background.or(self.background),
-            color: over.color.or(self.color),
+            look: self.look.overlay(&over.look),
         }
     }
-    pub fn any(self) -> bool {
-        self != Self::default()
+    pub fn any(&self) -> bool {
+        *self != Self::default()
     }
 }
 
-pub struct Rules(Vec<Rule>);
+/// Split at a character outside of brackets, without the spaces around.
+fn split(text: &str, at: char) -> impl Iterator<Item = &str> {
+    let mut depth = 0;
+    text.split(move |c| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth == 0 && c == at
+    })
+    .map(str::trim)
+    .filter(|part| !part.is_empty())
+}
+
+pub struct Rules {
+    rules: Vec<Rule>,
+    pub keyframes: BTreeMap<String, Vec<Frame>>,
+}
 
 struct Rule {
     at: usize,
     matched: Cell<bool>,
     selector: String,
     properties: Style,
-}
-
-fn color(s: &str) -> Option<u32> {
-    let CssColor::RGBA(c) = CssColor::parse_string(s).ok()?.to_rgb().ok()? else {
-        return None;
-    };
-    (c.alpha == 255).then_some(u32::from_be_bytes([0, c.red, c.green, c.blue]))
 }
 
 fn px_value(v: &str) -> Option<f32> {
@@ -414,17 +465,35 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
         ("bottom", "") => style.inset.bottom = Some(margin_length()?),
         ("left", "") => style.inset.left = Some(margin_length()?),
 
-        ("background" | "background-color", "hover") => style.hover = Some(color(v)?),
-        ("background" | "background-color", "active") => style.active = Some(color(v)?),
         ("background" | "background-color", "focus") => style.focus = Some(color(v)?),
-        ("background" | "background-color", "disabled") => {
-            style.disabled.background = Some(color(v)?)
+        ("color", ":checkmark") => style.mark = Some(color(v)?),
+        ("background" | "background-color", ":slider-thumb") => style.thumb = Some(color(v)?),
+        ("background" | "background-color", ":slider-fill") => style.fill = Some(paint(v)?),
+        ("opacity", "disabled") => style.disabled.opacity = Some(motion::opacity(v)?),
+        (_, "hover" | "active" | "checked" | "disabled") => {
+            let look = match state {
+                "hover" => &mut style.hover,
+                "active" => &mut style.active,
+                "checked" => &mut style.checked,
+                _ => &mut style.disabled.look,
+            };
+            match name {
+                "background" | "background-color" => look.background = Some(paint(v)?),
+                "color" => look.color = Some(color(v)?),
+                "border-color" => look.border = Some(color(v)?),
+                "transform" => look.scale = Some(motion::scale(v)?),
+                _ => return None,
+            }
         }
-        ("color", "disabled") => style.disabled.color = Some(color(v)?),
-        ("opacity", "disabled") => {
-            let opacity = v.parse::<f32>().ok()?;
-            style.disabled.opacity = Some(opacity).filter(|o| (0.0..=1.).contains(o));
-            style.disabled.opacity?;
+        ("opacity", "") => style.opacity = Some(motion::opacity(v)?),
+        ("transition", "") => style.transition = Some(motion::transition(v)?),
+        ("animation", "") => style.animation = Some(motion::animation(v)?),
+        ("corner-shape", "") => {
+            style.cut = Some(match v {
+                "bevel" => true,
+                "round" => false,
+                _ => return None,
+            })
         }
         ("object-fit", "") => {
             style.fit = Some(match v {
@@ -440,7 +509,7 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
             let c = color(v)?;
             style.border.each(|edge| edge.color = Some(Some(c)));
         }
-        ("background" | "background-color", "") => style.background = Some(color(v)?),
+        ("background" | "background-color", "") => style.background = Some(paint(v)?),
         ("color", "") => style.color = Some(color(v)?),
         ("font-size", "") => style.font = Some(px()?),
         ("font-family", "") => {
@@ -523,6 +592,10 @@ fn apply(style: &mut Style, name: &str, v: &str, state: &str) -> Option<()> {
         ("margin-right", "") => style.margin.right = Some(margin_length()?),
         ("margin-bottom", "") => style.margin.bottom = Some(margin_length()?),
         ("margin-left", "") => style.margin.left = Some(margin_length()?),
+        // The second color is of the track, and there is none.
+        ("scrollbar-color", "") => {
+            style.scrollbar = Some(color(v.split_once(' ').map_or(v, |(thumb, _)| thumb))?)
+        }
         ("overflow", "") => {
             style.overflow_x = Some(overflow()?);
             style.overflow_y = style.overflow_x;
@@ -725,66 +798,100 @@ fn margin_length_for(token: &str) -> Option<Length> {
     signed_px(token).map(Length::Px)
 }
 
+/// What can follow the first colon of a selector.
+const STATES: [&str; 8] = [
+    "hover",
+    "active",
+    "focus",
+    "disabled",
+    "checked",
+    ":checkmark",
+    ":slider-thumb",
+    ":slider-fill",
+];
+
 impl Rules {
     pub fn parse(css: &str, base: usize) -> Result<Self> {
         let sheet = StyleSheet::parse(css, Default::default())
             .map_err(|e| Error::at(base, e.to_string()))?;
         let mut rules = Vec::new();
-        for rule in sheet.rules.0 {
-            let CssRule::Style(rule) = rule else {
-                return Err(Error::at(base, "only style rules are supported"));
-            };
+        let mut keyframes = BTreeMap::new();
+        let place = |line: u32| {
             let line: usize = css
                 .split_inclusive('\n')
-                .take(rule.loc.line as usize)
+                .take(line as usize)
                 .map(str::len)
                 .sum();
             let text = &css[line..];
-            let at = base + line + text.len() - text.trim_start().len();
+            base + line + text.len() - text.trim_start().len()
+        };
+        for rule in sheet.rules.0 {
+            let rule = match rule {
+                CssRule::Style(rule) => rule,
+                CssRule::Keyframes(rule) => {
+                    let (name, frames) = motion::keyframes(&rule, place(rule.loc.line))?;
+                    keyframes.insert(name, frames);
+                    continue;
+                }
+                _ => {
+                    return Err(Error::at(
+                        base,
+                        "only style rules and @keyframes are supported",
+                    ));
+                }
+            };
+            let at = place(rule.loc.line);
             let err = |e: lightningcss::error::PrinterError| Error::at(at, e.to_string());
-            let selector = rule
-                .selectors
-                .to_css_string(PrinterOptions::default())
-                .map_err(err)?;
-            let (key, state) = selector.split_once(':').unwrap_or((&selector, ""));
-            if !key
-                .strip_prefix('.')
-                .unwrap_or(key)
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-                || (!state.is_empty()
-                    && !matches!(state, "hover" | "active" | "focus" | "disabled"))
-                || !rule.rules.0.is_empty()
-                || !rule.declarations.important_declarations.is_empty()
-            {
-                return Err(Error::at(
-                    at,
-                    "expected a simple tag or class rule without nesting or !important",
-                ));
+            let mut selectors = Vec::new();
+            for selector in &rule.selectors.0 {
+                let selector = selector
+                    .to_css_string(PrinterOptions::default())
+                    .map_err(err)?;
+                let (key, state) = selector.split_once(':').unwrap_or((&selector, ""));
+                if !key
+                    .strip_prefix('.')
+                    .unwrap_or(key)
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                    || (!state.is_empty() && !STATES.contains(&state))
+                    || !rule.rules.0.is_empty()
+                    || !rule.declarations.important_declarations.is_empty()
+                {
+                    return Err(Error::at(
+                        at,
+                        "expected a simple tag or class rule without nesting or !important",
+                    ));
+                }
+                selectors.push((selector, Style::default()));
             }
-            let mut properties = Style::default();
             for p in rule.declarations.declarations {
                 let name = p.property_id().name().to_owned();
                 let value = p
                     .value_to_css_string(PrinterOptions::default())
                     .map_err(err)?;
-                apply(&mut properties, &name, &value, state)
-                    .ok_or_else(|| Error::at(at, format!("unsupported CSS: {name}: {value}")))?;
+                for (selector, properties) in &mut selectors {
+                    let state = selector.split_once(':').map_or("", |(_, state)| state);
+                    apply(properties, &name, &value, state).ok_or_else(|| {
+                        Error::at(at, format!("unsupported CSS: {name}: {value}"))
+                    })?;
+                }
             }
-            rules.push(Rule {
-                at,
-                matched: Cell::new(false),
-                selector,
-                properties,
-            });
+            for (selector, properties) in selectors {
+                rules.push(Rule {
+                    at,
+                    matched: Cell::new(false),
+                    selector,
+                    properties,
+                });
+            }
         }
         rules.sort_by_key(|rule| rule.selector.starts_with('.'));
-        Ok(Self(rules))
+        Ok(Self { rules, keyframes })
     }
 
     /// Rules that styled no element, usually because of a misspelled name.
     pub fn unmatched(&self) -> impl Iterator<Item = Error> + '_ {
-        self.0
+        self.rules
             .iter()
             .filter(|rule| !rule.matched.get())
             .map(|rule| {
@@ -813,7 +920,7 @@ impl Rules {
             properties,
             matched,
             ..
-        } in &self.0
+        } in &self.rules
         {
             let key = selector
                 .split_once(':')
@@ -835,6 +942,7 @@ impl Rules {
                     absolute: properties.absolute.or(style.absolute),
                     inset: style.inset.overlay(properties.inset),
                     margin: style.margin.overlay(properties.margin),
+                    scrollbar: properties.scrollbar.or(style.scrollbar),
                     overflow_x: properties.overflow_x.or(style.overflow_x),
                     overflow_y: properties.overflow_y.or(style.overflow_y),
                     font: properties.font.or(style.font),
@@ -855,14 +963,22 @@ impl Rules {
                     display_none: properties.display_none.or(style.display_none),
                     radius: properties.radius.or(style.radius),
                     color: properties.color.or(style.color),
-                    background: properties.background.or(style.background),
-                    active: properties.active.or(style.active),
-                    hover: properties.hover.or(style.hover),
+                    background: properties.background.clone().or(style.background),
+                    active: style.active.overlay(&properties.active),
+                    hover: style.hover.overlay(&properties.hover),
+                    checked: style.checked.overlay(&properties.checked),
+                    mark: properties.mark.or(style.mark),
+                    thumb: properties.thumb.or(style.thumb),
+                    fill: properties.fill.clone().or(style.fill),
+                    cut: properties.cut.or(style.cut),
+                    opacity: properties.opacity.or(style.opacity),
+                    transition: properties.transition.or(style.transition),
+                    animation: properties.animation.clone().or(style.animation),
                     focus: properties.focus.or(style.focus),
                     outline: properties.outline.or(style.outline),
                     accent: properties.accent.or(style.accent),
                     fit: properties.fit.or(style.fit),
-                    disabled: style.disabled.overlay(properties.disabled),
+                    disabled: style.disabled.overlay(&properties.disabled),
                     outline_width: properties.outline_width.or(style.outline_width),
                     outline_color: properties.outline_color.or(style.outline_color),
                     border: style.border.overlay(properties.border),

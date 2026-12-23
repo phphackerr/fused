@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{ButtonState, Key, KeyEvent};
 use fused_renderer::{TextFace, Typesetter};
+use fused_style::Corner;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SelectStyle {
@@ -101,7 +102,21 @@ impl Select {
         }
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, bounds: Rect, disabled: Option<&DisabledStyle>) {
+    fn corner(&self, radius: f32, cut: bool) -> Corner {
+        if cut {
+            Corner::Cut(radius)
+        } else {
+            Corner::Round(radius)
+        }
+    }
+
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        bounds: Rect,
+        disabled: Option<&DisabledStyle>,
+        cut: bool,
+    ) {
         let s = &self.style;
         let background = match disabled {
             Some(look) => look.background.unwrap_or(s.background),
@@ -109,9 +124,10 @@ impl Select {
             None => s.background,
         };
         let color = disabled.and_then(|look| look.color).unwrap_or(self.color);
-        canvas.rounded_rect(bounds, s.radius, background);
+        let corner = self.corner(s.radius, cut);
+        canvas.fill(bounds, corner, &background.into());
         if s.border_width > 0. {
-            canvas.outline(bounds, s.radius, s.border_width, s.border);
+            canvas.stroke(bounds, corner, s.border_width, &s.border.into());
         }
         let [_, right, _, left] = s.padding;
         let area = Rect {
@@ -431,17 +447,23 @@ impl Ui {
         let (Some(popup), Some(place)) = (&self.popup, self.popup_place()) else {
             return;
         };
-        let Some(select) = self.root.find(popup.node).and_then(Element::as_select) else {
+        let Some(node) = self.root.find(popup.node) else {
+            return;
+        };
+        let Some(select) = node.as_select() else {
             return;
         };
         let s = &select.style;
-        canvas.rounded_rect(place.area, s.radius, s.background);
-        canvas.outline(place.area, s.radius, s.border_width.max(1.), s.border);
+        let corner = |radius| select.corner(radius, node.cut);
+        canvas.fill(place.area, corner(s.radius), &s.background.into());
+        let border = s.border_width.max(1.);
+        canvas.stroke(place.area, corner(s.radius), border, &s.border.into());
         for position in 0..place.rows {
             let row = popup.first + position;
             let area = place.row_area(position);
             let color = if row == popup.highlighted {
-                canvas.rounded_rect(area, (s.radius - EDGE / 2.).max(0.), s.accent);
+                let radius = (s.radius - EDGE / 2.).max(0.);
+                canvas.fill(area, corner(radius), &s.accent.into());
                 legible(s.accent)
             } else {
                 select.color

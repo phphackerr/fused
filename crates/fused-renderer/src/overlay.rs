@@ -32,6 +32,7 @@ impl Area {
     /// Whether the area reaches a rounded corner of `outer`.
     pub fn touches_corner(self, outer: Self, radius: f32) -> bool {
         let ([a, b, c, d], [e, f, g, h]) = (self.0, outer.0);
+        let radius = radius.abs();
         let beside = a < e + radius || c > g - radius;
         let above = b < f + radius || d > h - radius;
         radius > 0. && beside && above
@@ -39,6 +40,7 @@ impl Area {
 }
 
 /// Limits drawing to a rectangle and to one rectangle with round corners.
+/// Here and in [`Item::Quad`] a negative radius cuts the corners straight.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clip {
     pub area: Area,
@@ -53,7 +55,7 @@ pub enum Item {
         face: Face,
         /// Part of [`Queue::glyphs`].
         glyphs: Range<usize>,
-        color: [f32; 3],
+        color: [f32; 4],
         clip: Clip,
     },
     /// A filled rectangle, or its border when `stroke` is not zero.
@@ -61,7 +63,7 @@ pub enum Item {
         area: Area,
         radius: f32,
         stroke: f32,
-        color: [f32; 3],
+        color: [f32; 4],
         clip: Clip,
     },
 }
@@ -83,15 +85,15 @@ struct Instance {
     area: Area,
     clip: Area,
     round: Area,
-    color: [f32; 3],
-    round_radius: f32,
+    color: [f32; 4],
     /// Atlas position of a glyph, or corner radius and stroke width.
     detail: [f32; 2],
     kind: f32,
+    round_radius: f32,
 }
 
 impl Instance {
-    fn new(area: Area, color: [f32; 3], clip: &Clip, detail: [f32; 2], kind: f32) -> Self {
+    fn new(area: Area, color: [f32; 4], clip: &Clip, detail: [f32; 2], kind: f32) -> Self {
         Self {
             area,
             clip: clip.area,
@@ -103,7 +105,7 @@ impl Instance {
         }
     }
 
-    fn glyph(slot: &Slot, (x, y): (i32, i32), color: [f32; 3], clip: &Clip) -> Self {
+    fn glyph(slot: &Slot, (x, y): (i32, i32), color: [f32; 4], clip: &Clip) -> Self {
         let (left, top) = ((x + slot.left) as f32, (y + slot.top) as f32);
         let (right, bottom) = (left + slot.width as f32, top + slot.height as f32);
         let place = [slot.x as f32, slot.y as f32];
@@ -345,7 +347,7 @@ fn create_pipelines(
     format: wgpu::TextureFormat,
 ) -> [wgpu::RenderPipeline; 3] {
     let attributes = wgpu::vertex_attr_array![
-        0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x3
+        0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
     ];
     let channels = [
         ("red", wgpu::ColorWrites::RED),
@@ -439,5 +441,6 @@ mod tests {
         assert!(!Area([20., 0., 80., 100.]).touches_corner(outer, 10.));
         assert!(Area([0., 0., 100., 100.]).touches_corner(outer, 10.));
         assert!(!Area([0., 0., 100., 100.]).touches_corner(outer, 0.));
+        assert!(Area([0., 0., 5., 5.]).touches_corner(outer, -10.));
     }
 }

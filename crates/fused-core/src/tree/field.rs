@@ -5,6 +5,7 @@ use super::{
 };
 use fused_reactive::Signal;
 use fused_renderer::{Edit, Editor, Motion, Text, TextFace, Typesetter};
+use fused_style::Corner;
 
 #[derive(Clone, Copy, Debug)]
 pub struct InputStyle {
@@ -349,17 +350,18 @@ impl Field {
         })
     }
 
-    /// `outline` is set while focused.
+    /// While focused, `focus` has the color of the ring and whether the caret shows.
     pub fn draw(
         &self,
         canvas: &mut Canvas,
         bounds: Rect,
         scroll: f32,
-        outline: Option<u32>,
-        caret: bool,
+        focus: Option<(u32, bool)>,
         disabled: Option<&DisabledStyle>,
+        cut: bool,
     ) {
         let s = &self.style;
+        let (outline, caret) = (focus.map(|(color, _)| color), focus.is_some_and(|f| f.1));
         let text = disabled.and_then(|d| d.color).unwrap_or(self.color);
         let background = if let Some(color) = disabled.and_then(|d| d.background) {
             color
@@ -368,11 +370,16 @@ impl Field {
         } else {
             s.background
         };
-        canvas.rounded_rect(bounds, s.radius, background);
+        let corner = if cut {
+            Corner::Cut(s.radius)
+        } else {
+            Corner::Round(s.radius)
+        };
+        canvas.fill(bounds, corner, &background.into());
         match outline {
-            Some(color) => canvas.outline(bounds, s.radius, 2., color),
+            Some(color) => canvas.stroke(bounds, corner, 2., &color.into()),
             None if s.border_width > 0. => {
-                canvas.outline(bounds, s.radius, s.border_width, s.border)
+                canvas.stroke(bounds, corner, s.border_width, &s.border.into())
             }
             None => {}
         }

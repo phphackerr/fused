@@ -2,6 +2,7 @@
 use super::{Canvas, Content, Element, Length, Rc, Rect, RefCell};
 use crate::{ObjectFit, task::spawn};
 use fused_renderer::Image;
+use fused_style::Corner;
 use std::{collections::HashMap, rc::Weak};
 
 /// Decoded once and shared by every element that shows the same file.
@@ -62,16 +63,16 @@ fn fitted(fit: ObjectFit, (width, height): (f32, f32), area: Rect) -> Rect {
 }
 
 impl Picture {
-    pub fn draw(&self, canvas: &mut Canvas, area: Rect, radius: f32) {
+    pub fn draw(&self, canvas: &mut Canvas, area: Rect, corner: Corner) {
         if let Some(image) = &*self.image.borrow() {
             let target = fitted(self.fit, self.size, area);
-            canvas.clipped(area, radius, |canvas| canvas.draw_image(image, target));
+            canvas.clipped_to(area, corner, |canvas| canvas.draw_image(image, target));
         }
     }
 }
 
 impl Element {
-    /// A PNG or JPEG file with its size in pixels. The file is decoded in the
+    /// A PNG, JPEG or WebP file with its size in pixels. The file is decoded in the
     /// background, and the element keeps its place meanwhile.
     pub fn image(bytes: &'static [u8], size: (u32, u32)) -> Self {
         let size = (size.0.max(1) as f32, size.1.max(1) as f32);

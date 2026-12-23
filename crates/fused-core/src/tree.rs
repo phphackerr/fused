@@ -5,6 +5,7 @@ use crate::{
     TextRendering, WindowError, Wrap, clipboard::SystemClipboard,
 };
 use fused_reactive::{Signal, Subscription};
+use fused_style::{Corner, Paint as Fill};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -15,6 +16,9 @@ mod control;
 use control::{Check, Flag};
 pub use control::{CheckboxStyle, DisabledStyle};
 mod dynamic;
+mod effects;
+use effects::Effects;
+pub use effects::{Animation, Easing, Keyframe, StateStyle, StateStyles, Transition};
 mod field;
 use field::Field;
 pub use field::InputStyle;
@@ -75,8 +79,6 @@ enum Content {
         /// (column, row) gaps in logical pixels.
         gap: (f32, f32),
         row: bool,
-        /// Top, right, bottom, left in logical pixels.
-        padding: [f32; 4],
         align_items: Option<Placement>,
         justify_content: Option<Distribution>,
         align_content: Option<Distribution>,
@@ -94,6 +96,16 @@ enum Content {
     Custom(Painter),
 }
 
+/// What is left of an area without its sides: top, right, bottom, left.
+fn inside(area: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
+    Rect {
+        x: area.x + left,
+        y: area.y + top,
+        width: area.width - left - right,
+        height: area.height - top - bottom,
+    }
+}
+
 /// An owned node. Dropping a subtree releases its listeners and text caches.
 pub struct Element {
     widget: Option<RefCell<Box<dyn Application>>>,
@@ -102,7 +114,10 @@ pub struct Element {
     cleanup: Option<dynamic::Cleanup>,
     id: NodeId,
     bounds: Rect,
-    background: Option<u32>,
+    background: Option<Fill>,
+    effects: Option<Box<Effects>>,
+    /// Asks for a frame when the state behind a canvas changes.
+    repaint: Option<style_binding::Binding<u64>>,
     positioned: Option<(bool, [Length; 4])>,
     inset_binding: Option<style_binding::Binding<[Length; 4]>>,
     font_binding: Option<Subscription>,
@@ -112,10 +127,14 @@ pub struct Element {
     height: Length,
     scroll: Scroll,
     radius: f32,
+    /// Corners are cut straight instead of rounded.
+    cut: bool,
     outline: u32,
     grow: f32,
     /// Top, right, bottom, left margins.
     margin: [Length; 4],
+    /// Top, right, bottom, left in logical pixels.
+    padding: [f32; 4],
     min_size: (Length, Length),
     max_size: (Length, Length),
     aspect: Option<f32>,
@@ -152,6 +171,8 @@ impl Element {
                 ..Default::default()
             },
             background: None,
+            effects: None,
+            repaint: None,
             positioned: None,
             inset_binding: None,
             font_binding: None,
@@ -161,10 +182,12 @@ impl Element {
             height: Length::Px(height),
             scroll: Scroll::default(),
             radius: 0.,
+            cut: false,
             outline: 0x3b82f6,
             grow: 0.,
             // Auto margins absorb free space; zero is the CSS initial value.
             margin: [Length::Px(0.); 4],
+            padding: [0.; 4],
             min_size: (Length::Auto, Length::Auto),
             max_size: (Length::Auto, Length::Auto),
             aspect: None,
@@ -207,10 +230,8 @@ impl Element {
     }
 
     /// Paint a rounded background behind this element's content.
-    pub fn surface(mut self, color: u32, radius: f32) -> Self {
-        self.background = Some(color);
-        self.radius = radius.max(0.);
-        self
+    pub fn surface(self, color: u32, radius: f32) -> Self {
+        self.filled(color, radius)
     }
 
     /// Override the intrinsic size this element requests from its parent.
@@ -263,7 +284,6 @@ impl Element {
                 children,
                 gap: (gap, gap),
                 row,
-                padding: [0.; 4],
                 align_items: None,
                 justify_content: None,
                 align_content: None,
@@ -284,15 +304,15 @@ impl Element {
         self
     }
 
-    /// Uniform logical-pixel padding inside a flex container.
+    /// Uniform logical-pixel padding inside a flex container or around text.
     pub fn padded(self, amount: f32) -> Self {
         self.padded_sides(amount, amount, amount, amount)
     }
 
-    /// Per-side padding inside a flex container: top, right, bottom, left.
+    /// Per-side padding inside a flex container or around text: top, right, bottom, left.
     pub fn padded_sides(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
-        if let Content::Flex { padding, .. } = &mut self.content {
-            *padding = [top.max(0.), right.max(0.), bottom.max(0.), left.max(0.)];
+        if matches!(self.content, Content::Flex { .. } | Content::Label { .. }) {
+            self.padding = [top.max(0.), right.max(0.), bottom.max(0.), left.max(0.)];
         }
         self
     }
@@ -594,7 +614,8 @@ impl Element {
         Self::bound_text(read, size, color, bounds).pressable(style, action)
     }
 
-    fn pressable(mut self, style: ButtonStyle, action: impl FnMut() + 'static) -> Self {
+    /// Make a button of a label or of a container with everything in it.
+    pub fn pressable(mut self, style: ButtonStyle, action: impl FnMut() + 'static) -> Self {
         self.button = Some(Button {
             state: ButtonState::default(),
             style,
@@ -637,6 +658,14 @@ impl Element {
         if let Some(binding) = &self.inset_binding {
             binding.connect(request);
         }
+        if let Some(binding) = &self.repaint {
+            binding.connect(request);
+        }
+        if let Some(effects) = &self.effects
+            && let Some(binding) = &effects.opacity_binding
+        {
+            binding.connect(request);
+        }
         if let Some(widget) = &self.widget {
             widget.borrow_mut().on_redraw_ready(request.clone());
         }
@@ -677,27 +706,47 @@ impl Element {
         if self.hidden() {
             return;
         }
-        if self.is_disabled() && self.disabled_style.opacity < 1. {
+        let pose = self.pose(canvas);
+        if pose.opacity <= 0. {
+            return;
+        }
+        let r = self.bounds;
+        let draw = |canvas: &mut Canvas| {
+            if pose.opacity >= 1. {
+                return self.draw_visible(canvas, state);
+            }
             // Leave room for borders and outlines outside the bounds.
             let margin = self.outline_box.map_or(0., |(width, _)| width) + 1.;
-            let r = self.bounds;
             let area = Rect {
                 x: r.x - margin,
                 y: r.y - margin,
                 width: r.width + margin * 2.,
                 height: r.height + margin * 2.,
             };
-            canvas.faded(area, self.disabled_style.opacity, |canvas| {
+            canvas.faded(area, pose.opacity, |canvas| {
                 self.draw_visible(canvas, state)
             });
+        };
+        if pose.shift == (0., 0.) && pose.scale == 1. {
+            return draw(canvas);
+        }
+        let center = (r.x + r.width / 2., r.y + r.height / 2.);
+        canvas.translated(pose.shift.0, pose.shift.1, |canvas| {
+            canvas.scaled(center, pose.scale, draw)
+        });
+    }
+
+    fn corner(&self, radius: f32) -> Corner {
+        if self.cut {
+            Corner::Cut(radius)
         } else {
-            self.draw_visible(canvas, state)
+            Corner::Round(radius)
         }
     }
 
     fn draw_visible(&self, canvas: &mut Canvas, state: &Paint) {
         if self.scroll.clips() || matches!(self.content, Content::Label { .. }) {
-            canvas.clipped(self.bounds, self.radius, |canvas| {
+            canvas.clipped_to(self.bounds, self.corner(self.radius), |canvas| {
                 self.paint_content(canvas, state);
                 self.paint_bars(canvas)
             });
@@ -713,7 +762,8 @@ impl Element {
                 width: r.width + width * 2.,
                 height: r.height + width * 2.,
             };
-            canvas.outline(ring, self.radius + width, width, color);
+            let corner = self.corner(self.radius).inset(-width);
+            canvas.stroke(ring, corner, width, &color.into());
         }
         if let Some(radius) = self.ring_radius()
             && state.ring
@@ -727,7 +777,8 @@ impl Element {
                 width: r.width + 8.,
                 height: r.height + 8.,
             };
-            canvas.outline(ring, radius + 4., 2., self.outline);
+            let corner = self.corner(radius).inset(-4.);
+            canvas.stroke(ring, corner, 2., &self.outline.into());
         }
     }
 
@@ -743,8 +794,9 @@ impl Element {
     fn paint_content(&self, canvas: &mut Canvas, state: &Paint) {
         let look = self.is_disabled().then_some(&self.disabled_style);
         let [foreground, background] = self.reactive_colors();
-        if let Some(background) = background.or(self.background) {
-            canvas.rounded_rect(self.bounds, self.radius, background);
+        let background = background.map(Fill::Color);
+        if let Some(background) = background.as_ref().or(self.background.as_ref()) {
+            canvas.fill(self.bounds, self.corner(self.radius), background);
         }
         if let Some(button) = &self.button {
             let color = match look {
@@ -755,7 +807,8 @@ impl Element {
                 Content::Check(check) => check.radius(self.bounds),
                 _ => button.style.radius,
             };
-            canvas.rounded_rect(self.bounds, radius, color);
+            let face = self.face(canvas, color);
+            canvas.fill(self.bounds, self.corner(radius), &face);
         }
         self.paint_borders(canvas);
         match &self.content {
@@ -765,12 +818,11 @@ impl Element {
                 }
             }
             Content::Label { label, .. } => {
-                let area = self.inside_borders();
-                label.borrow().draw(
-                    canvas,
-                    area,
-                    look.and_then(|look| look.color).or(foreground),
-                )
+                let area = inside(self.inside_borders(), self.padding);
+                let label = label.borrow();
+                let color = look.and_then(|look| look.color).or(foreground);
+                let color = self.ink(canvas, color.unwrap_or(label.color));
+                label.draw(canvas, area, color)
             }
             Content::Input(field) => {
                 let focused = look.is_none() && state.focus == Some(self.id);
@@ -778,22 +830,26 @@ impl Element {
                     canvas,
                     self.bounds,
                     self.scroll.offset.1,
-                    focused.then_some(self.outline),
-                    state.caret,
+                    focused.then_some((self.outline, state.caret)),
                     look,
+                    self.cut,
                 )
             }
-            Content::Check(check) => check.draw(canvas, self.bounds),
-            Content::Slider(slider) => slider.draw(canvas, self.bounds),
-            Content::Select(select) => select.draw(canvas, self.bounds, look),
+            Content::Check(check) => {
+                let on = self.checked_part(canvas, check.on.get());
+                let corner = self.corner(check.radius(self.bounds));
+                check.draw(canvas, self.bounds, corner, on, &self.checked_style())
+            }
+            Content::Slider(slider) => slider.draw(canvas, self.bounds, self.cut),
+            Content::Select(select) => select.draw(canvas, self.bounds, look, self.cut),
             Content::Image(picture) => {
                 let border = self.border_widths().into_iter().fold(0., f32::max);
                 let radius = (self.radius - border).max(0.);
-                picture.draw(canvas, self.inside_borders(), radius)
+                picture.draw(canvas, self.inside_borders(), self.corner(radius))
             }
             Content::Custom(paint) => {
                 if let Some(widget) = &self.widget {
-                    canvas.clipped(self.bounds, self.radius, |canvas| {
+                    canvas.clipped_to(self.bounds, self.corner(self.radius), |canvas| {
                         canvas.translated(self.bounds.x, self.bounds.y, |canvas| {
                             widget.borrow_mut().draw(canvas)
                         });
@@ -811,13 +867,7 @@ impl Element {
     }
 
     fn inside_borders(&self) -> Rect {
-        let [top, right, bottom, left] = self.border_widths();
-        Rect {
-            x: self.bounds.x + left,
-            y: self.bounds.y + top,
-            width: self.bounds.width - left - right,
-            height: self.bounds.height - top - bottom,
-        }
+        inside(self.bounds, self.border_widths())
     }
 
     /// Uniform borders follow the rounded corners. Mixed edges paint as
@@ -827,7 +877,12 @@ impl Element {
         if let Some((width, color)) = edges[0]
             && edges.iter().all(|edge| *edge == edges[0])
         {
-            canvas.outline(self.bounds, self.radius, width, color);
+            let radius = self
+                .button
+                .as_ref()
+                .map_or(self.radius, |button| button.style.radius.max(self.radius));
+            let color = self.edge(canvas, color);
+            canvas.stroke(self.bounds, self.corner(radius), width, &color.into());
             return;
         }
         let [top, right, bottom, left] = self.border_widths();
@@ -890,12 +945,20 @@ impl Element {
                 }
                 return false;
             }
-            let before = button.color(self.bounds);
+            let look = |button: &Button| {
+                let state = &button.state;
+                let state = (state.hovered(self.bounds), state.pressed(self.bounds));
+                (
+                    button.color(self.bounds),
+                    self.effects.as_ref().map(|_| state),
+                )
+            };
+            let before = look(button);
             if button.state.update(event, self.bounds) {
                 fused_reactive::batch(&mut button.action);
                 return true;
             }
-            return before != button.color(self.bounds);
+            return before != look(button);
         }
         let mut changed = false;
         if let Content::Slider(slider) = &mut self.content {

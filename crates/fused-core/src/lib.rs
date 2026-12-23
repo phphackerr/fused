@@ -13,7 +13,8 @@ pub use fused_renderer::{
     Alignment, Canvas, Image, LineHeight, Rect, Text, TextBlending, TextRendering, TextSmoothing,
 };
 pub use fused_style::{
-    BorderEdge, Distribution, Leading, Length, ObjectFit, Overflow, Placement, TextAlign, Wrap,
+    BorderEdge, Corner, Distribution, Gradient, GradientShape, Leading, Length, ObjectFit,
+    Overflow, Paint, Placement, TextAlign, Wrap, mix, with_opacity,
 };
 pub use input::{ButtonState, PointerEvent, SecondaryButton};
 pub use keyboard::{ImeEvent, Key, KeyEvent, Modifiers};
@@ -21,13 +22,14 @@ pub use layout::centered_column;
 pub use task::{Task, spawn};
 pub use window::{
     Application, Cursor, Snapshot, WindowError, WindowOptions, close_window, hide_window, run,
-    run_with, show_window, snapshot,
+    run_with, show_window, snapshot, snapshot_at,
 };
 mod tree;
 pub use fused_renderer::{TextFace, Typesetter};
 pub use tree::{
-    ButtonStyle, CheckboxStyle, DisabledStyle, Element, FontOverrides, InputStyle, NodeId,
-    SelectStyle, SliderStyle, Ui,
+    Animation, ButtonStyle, CheckboxStyle, DisabledStyle, Easing, Element, FontOverrides,
+    InputStyle, Keyframe, NodeId, SelectStyle, SliderStyle, StateStyle, StateStyles, Transition,
+    Ui,
 };
 
 /// Uncommitted IME text for a custom editor or terminal.

@@ -2,6 +2,8 @@ use super::{Canvas, Content, Element, Overflow, PointerEvent, Rect, Ui};
 
 #[derive(Default)]
 pub(super) struct Scroll {
+    /// `scrollbar-color`: the part that moves.
+    pub color: Option<u32>,
     pub x: Overflow,
     pub y: Overflow,
     pub offset: (f32, f32),
@@ -34,6 +36,11 @@ impl Element {
     pub fn overflow(mut self, x: Overflow, y: Overflow) -> Self {
         self.scroll.x = x;
         self.scroll.y = y;
+        self
+    }
+
+    pub fn scrollbar_color(mut self, color: u32) -> Self {
+        self.scroll.color = Some(color);
         self
     }
 
@@ -174,7 +181,7 @@ impl Element {
     pub(super) fn paint_bars(&self, canvas: &mut Canvas) {
         for vertical in [true, false] {
             if let Some((rect, _)) = self.thumb(vertical) {
-                canvas.rounded_rect(rect, 1.5, 0x898d96);
+                canvas.rounded_rect(rect, 1.5, self.scroll.color.unwrap_or(0x898d96));
             }
         }
     }

@@ -1,9 +1,11 @@
 //! Disabled controls, checkboxes, radio buttons and values that controls follow.
+use super::StateStyle;
 use super::field::Request;
 use super::{
     Button, ButtonStyle, Canvas, Content, Element, Length, Rc, Rect, Signal, Subscription,
 };
 use crate::ButtonState;
+use fused_style::{Corner, Paint, mix};
 use std::cell::RefCell;
 
 /// A reactive value that requests a frame when it changes.
@@ -105,11 +107,15 @@ pub(super) fn legible(background: u32) -> u32 {
 }
 
 const SIZE: f32 = 18.;
+const SWITCH: (f32, f32) = (44., 24.);
 
 pub(super) struct Check {
     pub on: Flag,
     style: CheckboxStyle,
     pub radio: Option<Radio>,
+    /// Drawn as a thumb that moves from side to side.
+    pub switch: bool,
+    pub thumb: Option<u32>,
 }
 
 #[derive(Default)]
@@ -129,16 +135,42 @@ impl Check {
         }
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, bounds: Rect) {
+    /// Size with automatic dimensions.
+    pub fn natural(&self) -> (f32, f32) {
+        if self.switch { SWITCH } else { (SIZE, SIZE) }
+    }
+
+    /// `on` goes from 0 to 1. The background without a mark is there already.
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        bounds: Rect,
+        corner: Corner,
+        on: f32,
+        checked: &StateStyle,
+    ) {
         let s = &self.style;
-        let radius = self.radius(bounds);
-        if !self.on.get() {
-            if s.border_width > 0. {
-                canvas.outline(bounds, radius, s.border_width, s.border);
-            }
+        let accent = Paint::Color(s.accent);
+        let fill = checked.background.as_ref().unwrap_or(&accent);
+        let nothing = Paint::Color(0xff000000);
+        canvas.fill(bounds, corner, &nothing.mix(fill, on));
+        // A checked box had no border of its own, so only a rule adds one.
+        let around = match (checked.border, fill) {
+            (Some(border), _) => border,
+            (None, Paint::Color(fill)) => *fill,
+            _ => 0xff000000,
+        };
+        let border = mix(s.border, around, on);
+        canvas.stroke(bounds, corner, s.border_width, &border.into());
+        let mark = checked.color.or(self.thumb).unwrap_or(legible(s.accent));
+        if self.switch {
+            let thumb = self.thumb.unwrap_or(s.border);
+            return self.draw_thumb(canvas, bounds, corner, on, mix(thumb, mark, on));
+        }
+        if on <= 0. {
             return;
         }
-        canvas.rounded_rect(bounds, radius, s.accent);
+        let mark = fused_style::with_opacity(mark, on);
         let side = bounds.width.min(bounds.height);
         let (x, y) = (
             bounds.x + (bounds.width - side) / 2.,
@@ -152,15 +184,32 @@ impl Check {
                 width: dot,
                 height: dot,
             };
-            canvas.rounded_rect(area, dot / 2., legible(s.accent));
+            canvas.rounded_rect(area, dot / 2., mark);
             return;
         }
         let tick = [(0.25, 0.52), (0.43, 0.7), (0.76, 0.32)];
         canvas.polyline(
             &tick.map(|(dx, dy)| (x + dx * side, y + dy * side)),
             side / 9.,
-            legible(s.accent),
+            mark,
         );
+    }
+
+    fn draw_thumb(&self, canvas: &mut Canvas, bounds: Rect, corner: Corner, on: f32, color: u32) {
+        let side = bounds.height * 0.6;
+        let inset = (bounds.height - side) / 2.;
+        let area = Rect {
+            x: bounds.x + inset + (bounds.width - bounds.height) * on,
+            y: bounds.y + inset,
+            width: side,
+            height: side,
+        };
+        // Round, or a diamond in a box with cut corners.
+        let corner = match corner {
+            Corner::Round(_) => Corner::Round(side / 2.),
+            Corner::Cut(_) => Corner::Cut(side / 2.),
+        };
+        canvas.fill(area, corner, &color.into());
     }
 }
 
@@ -213,7 +262,13 @@ impl Element {
     ) -> Self {
         let on = Flag::new(checked);
         let value = on.value.clone();
-        let check = Check { on, style, radio };
+        let check = Check {
+            on,
+            style,
+            radio,
+            switch: false,
+            thumb: None,
+        };
         let mut node = Self::new(Content::Check(check), SIZE, SIZE);
         node.button = Some(Button {
             state: ButtonState::default(),
@@ -230,6 +285,14 @@ impl Element {
         });
         // A long label next to the box must not squeeze it.
         node.dimensions(Length::Auto, Length::Auto).shrink(0.)
+    }
+
+    /// Draw a checkbox as a switch with a thumb that moves from side to side.
+    pub fn switch(mut self) -> Self {
+        if let Content::Check(check) = &mut self.content {
+            check.switch = true;
+        }
+        self
     }
 
     /// Let clicks anywhere in this container act on its first control.
@@ -261,6 +324,3 @@ impl Element {
         self.disabled.as_ref().is_some_and(Flag::get)
     }
 }
-
-/// Size of a checkbox or a radio button with automatic dimensions.
-pub(super) const NATURAL: (f32, f32) = (SIZE, SIZE);

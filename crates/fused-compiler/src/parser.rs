@@ -42,6 +42,12 @@ pub struct Node<'a> {
     /// File shown by an image, relative to the component.
     pub src: Option<&'a str>,
     pub alt: Option<&'a str>,
+    /// Expression with the function that paints a `<canvas>`.
+    pub draw: Option<&'a str>,
+    /// `<input type="checkbox" switch />`.
+    pub switch: bool,
+    /// Expression of `style:opacity`.
+    pub opacity: Option<&'a str>,
     pub children: Vec<Node<'a>>,
     pub text: Vec<Part<'a>>,
 }
@@ -82,6 +88,9 @@ impl<'a> Node<'a> {
             disabled: None,
             src: None,
             alt: None,
+            draw: None,
+            switch: false,
+            opacity: None,
             children: vec![],
             text: vec![],
         }
@@ -91,7 +100,7 @@ impl<'a> Node<'a> {
 impl Node<'_> {
     /// Lays out children with flexbox.
     pub fn is_container(&self) -> bool {
-        matches!(self.tag, "div" | "label")
+        matches!(self.tag, "div" | "label") || self.tag == "button" && !self.children.is_empty()
     }
     /// Editable text, with one line or several.
     pub fn is_text_input(&self) -> bool {
@@ -333,6 +342,7 @@ impl<'a> Cursor<'a> {
                     | "textarea"
                     | "select"
                     | "img"
+                    | "canvas"
                     | "slot"
             )
         {
@@ -341,18 +351,28 @@ impl<'a> Cursor<'a> {
         let mut node = Node::new(tag, offset);
         loop {
             self.skip();
-            if (custom || matches!(tag, "slot" | "input" | "textarea" | "select" | "img"))
+            if (custom
+                || matches!(
+                    tag,
+                    "slot" | "input" | "textarea" | "select" | "img" | "canvas"
+                ))
                 && self.take("/>")
             {
                 if tag == "img" && node.src.is_none() {
                     return Err(Error::at(offset, "<img> requires src=\"file.png\""));
                 }
+                if tag == "canvas" && node.draw.is_none() {
+                    return Err(Error::at(offset, "<canvas> requires draw={function}"));
+                }
                 if matches!(tag, "input" | "textarea" | "select") {
                     node.check_input()?;
                 }
+                if node.switch && !node.checkbox {
+                    return Err(Error::at(offset, "switch requires type=\"checkbox\""));
+                }
                 return Ok(node);
             }
-            if matches!(tag, "input" | "textarea" | "select" | "img")
+            if matches!(tag, "input" | "textarea" | "select" | "img" | "canvas")
                 && self.rest().starts_with('>')
             {
                 return Err(Error::at(self.pos, format!("close <{tag}> with `/>`")));
@@ -379,6 +399,10 @@ impl<'a> Cursor<'a> {
                 node.disabled = Some("true");
                 continue;
             }
+            if tag == "input" && !bind && name == "switch" && !node.switch {
+                node.switch = true;
+                continue;
+            }
             self.expect("=")?;
             self.skip();
             if inline_style {
@@ -395,6 +419,7 @@ impl<'a> Cursor<'a> {
                     "text-decoration" if matches!(tag, "p" | "span" | "h1") => &mut node.font[4],
                     "width" => &mut node.dimensions[0],
                     "height" => &mut node.dimensions[1],
+                    "opacity" => &mut node.opacity,
                     "color" if matches!(tag, "p" | "span" | "h1") => &mut node.colors[0],
                     "background" | "background-color"
                         if matches!(tag, "div" | "p" | "span" | "h1") =>
@@ -518,6 +543,10 @@ impl<'a> Cursor<'a> {
                     self.expect("\"")?;
                     node.alt = Some(self.until("\"")?)
                 }
+                "draw" if tag == "canvas" && node.draw.is_none() => {
+                    self.expect("{")?;
+                    node.draw = Some(self.rust(false)?.trim())
+                }
                 "class" if node.class.is_none() => {
                     self.expect("\"")?;
                     node.class = Some(self.until("\"")?)
@@ -534,7 +563,11 @@ impl<'a> Cursor<'a> {
                 }
             }
         }
-        if matches!(tag, "div" | "label") || custom {
+        // A button has text, or elements and no text of its own.
+        let inside = self.rest().trim_start();
+        let filled = tag == "button"
+            && (inside.starts_with("{#") || inside.starts_with('<') && !inside.starts_with("</"));
+        if matches!(tag, "div" | "label") || custom || filled {
             self.skip();
             while !self.rest().starts_with("</") {
                 if tag == "label" && !self.rest().starts_with('<') && !self.rest().starts_with("{#")

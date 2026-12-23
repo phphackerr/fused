@@ -1,0 +1,53 @@
+<script>
+    let on = state(false);
+    let level = state(0.5_f32);
+    let clicks = state(0_u32);
+    let shown = state(1_f32);
+    let side = state(20_f32);
+    fn click() { clicks += 1; }
+    fn hide() { shown = 0.; }
+    fn grow() { side = 40.; }
+</script>
+
+<div class="page">
+    <canvas class="sky" draw={crate::sky} />
+    <div class="plate"><p class="faint">Faint</p></div>
+    <button class="blood" onclick={click}>
+        <canvas class="gleam" draw={|canvas, area| canvas.stroke_path(&format!("M{} {} l8 8 l8 -8", area.x, area.y), 2., 0xffffff)} />
+        <p>Play {clicks}</p>
+    </button>
+    <div class="row">
+        <input class="switch" type="checkbox" switch bind:checked={on} />
+        <input class="range" type="range" min={0.} max={1.} step={0.} bind:value={level} />
+    </div>
+    <p class="veil" style:opacity={shown}>Veil</p>
+    <canvas class="block" draw={move |canvas, area| canvas.rounded_rect(Rect { width: side, height: 10., ..area }, 0., 0x00ff00)} />
+    <div class="row"><button onclick={hide}>hide</button><button onclick={grow}>grow</button></div>
+    <div class="late"><p>Late</p></div>
+    <button class="padded" onclick={grow}>i</button>
+</div>
+
+<style>
+    .page { width: 100%; height: 100%; gap: 10px; background: #000000; color: #ffffff; font-size: 14px; }
+    .sky { position: absolute; inset: 0; }
+    .plate, .blood { width: 160px; height: 40px; }
+    .plate { background: rgba(255, 0, 0, 0.5); border-radius: 12px; corner-shape: bevel; border: 1px solid #ffffff40; }
+    .faint { opacity: 0.5; }
+    button { width: 80px; height: 26px; background: #333333; }
+    .blood { border-radius: 10px; corner-shape: bevel; background: linear-gradient(#ff0000, #000000); border: 1px solid #ff8080; transition: 0.2s; }
+    .blood:hover { background: linear-gradient(#00ff00, #000000); border-color: #ffffff; }
+    .blood:active { transform: scale(0.5); }
+    .gleam { position: absolute; top: 6px; left: 8px; width: 16px; height: 8px; }
+    .row { flex-direction: row; gap: 10px; }
+    .switch { width: 50px; height: 26px; border-radius: 7px; corner-shape: bevel; background: #202020; border: 1px solid #404040; transition: 1s linear; }
+    .switch::checkmark { color: #808080; }
+    .switch:checked { background: #600000; border-color: #c00000; color: #ffffff; }
+    .range { width: 100px; corner-shape: bevel; background: #404040; }
+    .range::slider-thumb { background: #ffffff; }
+    .range::slider-fill { background: linear-gradient(to right, #ff0000, #0000ff); }
+    .veil { width: 100px; height: 20px; background: #0000ff; transition: opacity 1s linear; }
+    .block { width: 60px; height: 10px; }
+    .late { width: 100px; height: 20px; background: #ffff00; animation: enter 1s linear; }
+    .padded { position: absolute; left: 0; bottom: 0; width: auto; height: auto; padding: 4px 20px 4px 40px; gap: 8px; }
+    @keyframes enter { from { opacity: 0; transform: translateX(100px); } }
+</style>

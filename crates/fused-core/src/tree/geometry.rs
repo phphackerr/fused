@@ -317,7 +317,7 @@ impl Element {
             .inset_binding
             .as_ref()
             .map_or(inset, |binding| binding.consume());
-        let border = self.border_widths();
+        let (border, padding) = (self.border_widths(), self.padding);
         let [width, height] = self
             .dimension_binding
             .as_ref()
@@ -359,6 +359,12 @@ impl Element {
                 right: length(border[1]),
                 top: length(border[0]),
                 bottom: length(border[2]),
+            },
+            padding: taffy::geometry::Rect {
+                left: length(padding[3]),
+                right: length(padding[1]),
+                top: length(padding[0]),
+                bottom: length(padding[2]),
             },
             flex_shrink: self
                 .shrink
@@ -431,7 +437,8 @@ impl Element {
                 let (width, height) = match &self.content {
                     Content::Slider(_) => super::slider::NATURAL,
                     Content::Select(select) => select.natural(),
-                    _ => super::control::NATURAL,
+                    Content::Check(check) => check.natural(),
+                    _ => (0., 0.),
                 };
                 if resolved_width == Length::Auto {
                     style.size.width = length(width)
@@ -447,7 +454,6 @@ impl Element {
                 children,
                 gap,
                 row,
-                padding,
                 align_items: align,
                 justify_content: justify,
                 align_content: content_align,
@@ -488,13 +494,6 @@ impl Element {
                 style.gap = Size {
                     width: length(gap.0),
                     height: length(gap.1),
-                };
-                // padding is top, right, bottom, left.
-                style.padding = taffy::geometry::Rect {
-                    left: length(padding[3]),
-                    right: length(padding[1]),
-                    top: length(padding[0]),
-                    bottom: length(padding[2]),
                 };
                 let mut boxes = Vec::with_capacity(children.len());
                 self.boxes(&mut boxes);
@@ -578,16 +577,14 @@ impl Element {
         if let Some(mount) = self.mount.take() {
             self.cleanup = Some(mount())
         }
-        let border = self.border_widths();
+        let (border, padding) = (self.border_widths(), self.padding);
         match &mut self.content {
             Content::Label { label, .. } => {
-                let width = layout.size.width - border[1] - border[3];
+                let width = layout.size.width - border[1] - border[3] - padding[1] - padding[3];
                 label.borrow_mut().set_allocation(fonts, width);
             }
             Content::Input(_) => self.wrap_field(fonts),
-            Content::Flex {
-                children, padding, ..
-            } => {
+            Content::Flex { children, .. } => {
                 let mut extent = (0_f32, 0_f32);
                 let ids = tree.children(id)?;
                 for child in &ids {

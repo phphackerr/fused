@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+fused-style.workspace = true
 image.workspace = true
 parley.workspace = true
 pollster.workspace = true

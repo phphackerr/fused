@@ -4,7 +4,9 @@ use ::image::{ImageDecoder, ImageReader, metadata::Orientation};
 /// Size in pixels after applying the rotation mark of a photo.
 fn measure(path: &Path) -> std::result::Result<(u32, u32), String> {
     let error = |e: ::image::ImageError| match e {
-        ::image::ImageError::Unsupported(_) => "only PNG and JPEG files are supported".to_owned(),
+        ::image::ImageError::Unsupported(_) => {
+            "only PNG, JPEG and WebP files are supported".to_owned()
+        }
         e => e.to_string(),
     };
     let mut decoder = ImageReader::open(path)
@@ -55,10 +57,8 @@ impl Generator<'_> {
             quote!(.alt(#alt))
         });
         let radius = style.radius.unwrap_or_default();
-        let shape = match style.background {
-            Some(background) => Some(quote!(.surface(#background, #radius))),
-            None => (radius > 0.).then(|| quote!(.rounded(#radius))),
-        };
+        let shape =
+            effects::background(style).or_else(|| (radius > 0.).then(|| quote!(.rounded(#radius))));
         let (width, height) = (dimension(style.width), dimension(style.height));
         Ok(quote!(
             ::fused::prelude::Element::image(include_bytes!(#file), (#image_width, #image_height))

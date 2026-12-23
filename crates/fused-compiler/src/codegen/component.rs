@@ -1,4 +1,4 @@
-use super::*;
+use super::{effects::solid, *};
 use syn::{Path, Type};
 
 fn referenced(tokens: TokenStream, names: &mut BTreeSet<String>) {
@@ -83,7 +83,7 @@ impl Generator<'_> {
         let size = style.font.unwrap_or(16.);
         let color = self.color(style.color);
         let (width, height) = (dimension(style.width), dimension(style.height));
-        let background = style.background.unwrap_or(0xffffff);
+        let background = solid(node, style.background.as_ref())?.unwrap_or(0xffffff);
         let focus = style.focus.unwrap_or(background);
         let Some((border_width, border)) = style.border.input(style.color) else {
             return Err(Error::at(
@@ -130,11 +130,13 @@ impl Generator<'_> {
             ));
         };
         let border = self.color(border);
-        let background = style.background.unwrap_or(0xffffff);
-        let hover = style.hover.unwrap_or(background);
+        let background = solid(node, style.background.as_ref())?.unwrap_or(0xffffff);
+        let hover = solid(node, style.hover.background.as_ref())?.unwrap_or(background);
         let accent = style.accent.unwrap_or(0x3b82f6);
         let radius = style.radius.unwrap_or(4.);
         let outline = style.outline.map(|color| quote!(.outline(#color)));
+        let mark = style.mark.map(|color| quote!(.thumb_color(#color)));
+        let switch = node.switch.then(|| quote!(.switch()));
         // Dimensions keep their natural size unless CSS sets them.
         let (width, height) = (dimension(style.width), dimension(style.height));
         let look = quote!(::fused::prelude::CheckboxStyle {
@@ -145,7 +147,7 @@ impl Generator<'_> {
             let (checked, change, group) = self.radio(node)?;
             return Ok(quote!(
                 ::fused::prelude::Element::radio(#checked, #look, #change)
-                    #group.dimensions(#width, #height) #outline
+                    #group.dimensions(#width, #height) #outline #mark
             ));
         }
         let (raw, bind) = node.checked.unwrap_or_default();
@@ -165,7 +167,7 @@ impl Generator<'_> {
         };
         Ok(quote!(
             ::fused::prelude::Element::checkbox(#checked, #look, #change)
-                .dimensions(#width, #height) #outline
+                .dimensions(#width, #height) #outline #switch #mark
         ))
     }
 
@@ -275,9 +277,14 @@ impl Generator<'_> {
                 None => quote!(#default),
             });
         }
+        let thumb = style.thumb.map(|color| quote!(.thumb_color(#color)));
+        let fill = style.fill.as_ref().map(|fill| {
+            let fill = effects::paint(fill);
+            quote!(.track_fill(#fill))
+        });
         let read = quote!([#value, #(#limits),*]);
         let captures = self.captures(std::slice::from_ref(&read));
-        let background = style.background.unwrap_or(0xd3d6dc);
+        let background = solid(node, style.background.as_ref())?.unwrap_or(0xd3d6dc);
         let accent = style.accent.unwrap_or(0x3b82f6);
         let outline = style.outline.map(|color| quote!(.outline(#color)));
         let (width, height) = (dimension(style.width), dimension(style.height));
@@ -286,7 +293,7 @@ impl Generator<'_> {
                 { #captures move || #read },
                 ::fused::prelude::SliderStyle { background: #background, accent: #accent },
                 #change,
-            ).dimensions(#width, #height) #outline
+            ).dimensions(#width, #height) #outline #thumb #fill
         ))
     }
 
@@ -303,8 +310,8 @@ impl Generator<'_> {
         let border = self.color(border);
         let size = style.font.unwrap_or(16.);
         let color = self.color(style.color);
-        let background = style.background.unwrap_or(0xffffff);
-        let hover = style.hover.unwrap_or(background);
+        let background = solid(node, style.background.as_ref())?.unwrap_or(0xffffff);
+        let hover = solid(node, style.hover.background.as_ref())?.unwrap_or(background);
         let accent = style.accent.unwrap_or(0x3b82f6);
         let radius = style.radius.unwrap_or(4.);
         let p = style.padding;
@@ -333,7 +340,7 @@ impl Generator<'_> {
         Ok(quote!({#captures move || #expr}))
     }
 
-    pub(super) fn disabled(&self, raw: &str, style: &Style) -> Result<TokenStream> {
+    pub(super) fn disabled(&self, node: &Node, raw: &str, style: &Style) -> Result<TokenStream> {
         let condition = self.condition(raw)?;
         if !style.disabled.any() {
             return Ok(quote!(.disabled(#condition)));
@@ -344,8 +351,13 @@ impl Generator<'_> {
             Some(color) => quote!(::core::option::Option::Some(#color)),
             None => quote!(::core::option::Option::None),
         };
-        let background = option(style.disabled.background);
-        let color = option(style.disabled.color);
+        let background = match &style.disabled.look.background {
+            // The states of a button know its gradient.
+            Some(Paint::Gradient(_)) if node.tag == "button" => None,
+            background => solid(node, background.as_ref())?,
+        };
+        let background = option(background);
+        let color = option(style.disabled.look.color);
         Ok(quote!(
             .disabled(#condition).disabled_style(::fused::prelude::DisabledStyle {
                 opacity: #opacity, background: #background, color: #color,

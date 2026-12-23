@@ -12,12 +12,13 @@ struct Instance {
     // Left, top, right, bottom in pixels.
     @location(0) area: vec4f,
     @location(1) clip: vec4f,
-    // A second clip with round corners. Its radius is in color.w.
+    // A second clip with round corners. Its radius is in detail.w. A negative
+    // radius here and below cuts the corners straight.
     @location(2) round: vec4f,
     @location(3) color: vec4f,
     // Atlas position of a glyph, or corner radius and stroke width.
-    // The last value is 1 for glyphs and 0 for rectangles.
-    @location(4) detail: vec3f,
+    // The third value is 1 for glyphs and 0 for rectangles.
+    @location(4) detail: vec4f,
 }
 
 struct Varying {
@@ -26,7 +27,7 @@ struct Varying {
     @location(1) @interpolate(flat) clip: vec4f,
     @location(2) @interpolate(flat) round: vec4f,
     @location(3) @interpolate(flat) color: vec4f,
-    @location(4) @interpolate(flat) detail: vec3f,
+    @location(4) @interpolate(flat) detail: vec4f,
 }
 
 @vertex
@@ -54,10 +55,13 @@ fn inside(p: vec2f, area: vec4f) -> f32 {
 
 fn inside_round(p: vec2f, area: vec4f, radius: f32) -> f32 {
     let half_size = max((area.zw - area.xy) * 0.5, vec2f(0.0));
-    let r = min(radius, min(half_size.x, half_size.y));
+    let r = min(abs(radius), min(half_size.x, half_size.y));
     let q = abs(p - (area.xy + area.zw) * 0.5) - half_size + r;
     if r <= 0.0 || q.x <= 0.0 || q.y <= 0.0 {
         return inside(p, area);
+    }
+    if radius < 0.0 {
+        return min(inside(p, area), clamp(0.5 - (q.x + q.y - r) * 0.70710678, 0.0, 1.0));
     }
     return clamp(0.5 - (length(q) - r), 0.0, 1.0);
 }
@@ -92,7 +96,7 @@ fn to_linear(color: vec3f) -> vec3f {
 
 fn shade(in: Varying, channel: u32) -> vec4f {
     let p = in.position.xy;
-    var alpha = inside(p, in.clip) * inside_round(p, in.round, in.color.w);
+    var alpha = inside(p, in.clip) * inside_round(p, in.round, in.detail.w) * in.color.a;
     if in.detail.z == 1.0 {
         let texel = vec2i(floor(p - in.area.xy) + in.detail.xy);
         alpha *= correct(textureLoad(atlas, texel, 0)[channel], in.color[channel]);
@@ -102,7 +106,12 @@ fn shade(in: Varying, channel: u32) -> vec4f {
         if stroke > 0.0 {
             let inner = in.area + vec4f(stroke, stroke, -stroke, -stroke);
             if all(inner.xy < inner.zw) {
-                cover -= inside_round(p, inner, max(in.detail.x - stroke, 0.0));
+                // A straight cut moves less than the sides.
+                var radius = max(in.detail.x - stroke, 0.0);
+                if in.detail.x < 0.0 {
+                    radius = min(in.detail.x + stroke * 0.58578644, 0.0);
+                }
+                cover -= inside_round(p, inner, radius);
             }
         }
         alpha *= clamp(cover, 0.0, 1.0);

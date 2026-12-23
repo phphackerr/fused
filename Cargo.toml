@@ -15,7 +15,7 @@ fused-compiler = { path = "crates/fused-compiler", version = "0.0.1" }
 fused-reactive = { path = "crates/fused-reactive", version = "0.0.1" }
 fused-style = { path = "crates/fused-style", version = "0.0.1" }
 fused-renderer = { path = "crates/fused-renderer", version = "0.0.1" }
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 bytemuck = { version = "1", features = ["derive"] }
 arboard = { version = "3.6", default-features = false }
 parley = "0.14"

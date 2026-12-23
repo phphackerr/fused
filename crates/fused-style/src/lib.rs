@@ -1,4 +1,6 @@
 //! CSS parsing, scoped selectors, cascade, and computed styles.
+mod paint;
+pub use paint::{Corner, Gradient, GradientShape, Paint, mix, with_opacity};
 
 /// Lengths use logical pixels. Percent(50.0) means half the parent content box.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

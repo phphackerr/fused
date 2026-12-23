@@ -2,6 +2,7 @@
 use super::control::Watch;
 use super::{Canvas, Content, Element, Length, Rect};
 use crate::{Key, PointerEvent};
+use fused_style::{Corner, Paint};
 
 #[derive(Clone, Copy, Debug)]
 pub struct SliderStyle {
@@ -31,6 +32,9 @@ pub(super) struct Slider {
     /// Value, minimum, maximum and step.
     pub state: Watch<[f32; 4]>,
     style: SliderStyle,
+    /// Color of the thumb when it differs from the track behind it.
+    pub thumb: Option<u32>,
+    pub filled: Option<Paint>,
     change: Box<dyn FnMut(f32)>,
     pointer: Option<(f32, f32)>,
     dragging: bool,
@@ -100,7 +104,7 @@ impl Slider {
         true
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, bounds: Rect) {
+    pub fn draw(&self, canvas: &mut Canvas, bounds: Rect, cut: bool) {
         let [now, min, max, _] = self.state.get();
         let part = if max > min {
             (now - min) / (max - min)
@@ -119,19 +123,37 @@ impl Slider {
             height: TRACK,
             ..bounds
         };
-        canvas.rounded_rect(track, TRACK / 2., self.style.background);
+        let corner = |size: f32| {
+            if cut {
+                Corner::Cut(size)
+            } else {
+                Corner::Round(size)
+            }
+        };
+        canvas.fill(track, corner(TRACK / 2.), &self.style.background.into());
         let filled = Rect {
             width: thumb - bounds.x,
             ..track
         };
-        canvas.rounded_rect(filled, TRACK / 2., self.style.accent);
-        let circle = Rect {
+        let accent = Paint::Color(self.style.accent);
+        match &self.filled {
+            // A gradient belongs to the track, not to its visible part.
+            Some(paint) => canvas.clipped(filled, 0., |canvas| {
+                canvas.fill(track, corner(TRACK / 2.), paint)
+            }),
+            None => canvas.fill(filled, corner(TRACK / 2.), &accent),
+        }
+        let area = Rect {
             x: thumb - THUMB,
             y: middle - THUMB,
             width: THUMB * 2.,
             height: THUMB * 2.,
         };
-        canvas.rounded_rect(circle, THUMB, self.style.accent);
+        canvas.fill(
+            area,
+            corner(THUMB),
+            &self.thumb.map_or(accent, Paint::Color),
+        );
     }
 }
 
@@ -147,6 +169,8 @@ impl Element {
         let slider = Slider {
             state: Watch::new(read),
             style,
+            thumb: None,
+            filled: None,
             change: Box::new(change),
             pointer: None,
             dragging: false,

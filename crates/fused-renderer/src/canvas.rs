@@ -5,12 +5,13 @@ use crate::{
     rgb,
     text::Typesetter,
 };
+use fused_style::{Corner, Gradient, GradientShape, Paint};
 use parley::{Layout, PositionedLayoutItem};
 use std::collections::HashMap;
 use vello::{
     FontEmbolden, Glyph, Scene,
-    kurbo::{Affine, BezPath, Cap, Diagonal2, Join, RoundedRect, Stroke},
-    peniko::{BlendMode, Color, Extend, Fill, ImageBrushRef, ImageSampler},
+    kurbo::{Affine, BezPath, Cap, Diagonal2, Join, RoundedRect, Shape, Stroke},
+    peniko::{self, BlendMode, Brush, Color, Extend, Fill, ImageBrushRef, ImageSampler},
 };
 
 /// Larger glyphs are drawn as shapes to keep them out of the atlas.
@@ -56,8 +57,9 @@ impl Layer {
 struct OpenClip {
     /// In device pixels.
     area: Area,
+    /// Negative if the corners are cut straight.
     radius: f32,
-    shape: RoundedRect,
+    shape: BezPath,
     transform: Affine,
 }
 
@@ -79,14 +81,63 @@ pub struct Canvas {
     color_fonts: HashMap<(u64, u32), bool>,
     background: Color,
     text_rendering: TextRendering,
+    time: Option<f64>,
+    /// Seconds until the next frame, if there has to be one.
+    next: Option<f32>,
 }
 
 impl Canvas {
     pub fn translated(&mut self, x: f32, y: f32, draw: impl FnOnce(&mut Self)) {
+        self.transformed(Affine::translate((f64::from(x), f64::from(y))), draw)
+    }
+
+    /// Draw larger or smaller around a point.
+    pub fn scaled(&mut self, center: (f32, f32), factor: f32, draw: impl FnOnce(&mut Self)) {
+        let center = (f64::from(center.0), f64::from(center.1));
+        self.transformed(Affine::scale_about(f64::from(factor), center), draw)
+    }
+
+    fn transformed(&mut self, change: Affine, draw: impl FnOnce(&mut Self)) {
         let transform = self.transform;
-        self.transform *= Affine::translate((f64::from(x), f64::from(y)));
+        self.transform *= change;
         draw(self);
         self.transform = transform;
+    }
+
+    /// Seconds since the window opened. A picture without a window has no
+    /// time: it shows everything at rest.
+    pub fn time(&self) -> f64 {
+        self.time.unwrap_or(0.)
+    }
+
+    /// Whether time stands still, so that nothing may wait for a later frame.
+    pub fn is_still(&self) -> bool {
+        self.time.is_none()
+    }
+
+    pub fn set_time(&mut self, seconds: Option<f64>) {
+        self.time = seconds;
+    }
+
+    /// Ask for another frame soon because the picture depends on the time.
+    pub fn animate(&mut self) {
+        self.animate_in(0.);
+    }
+
+    /// Ask for another frame after some seconds. Slow movements do not need every frame of
+    /// the screen, and fewer of them save power. The shortest wait of all painters counts.
+    pub fn animate_in(&mut self, seconds: f32) {
+        self.next = Some(self.next.map_or(seconds, |next| next.min(seconds)));
+    }
+
+    /// Whether anything asked for another frame since [`Canvas::begin`].
+    pub fn is_animated(&self) -> bool {
+        self.next_frame().is_some()
+    }
+
+    /// Seconds until the frame that was asked for since [`Canvas::begin`].
+    pub fn next_frame(&self) -> Option<f32> {
+        self.next.filter(|_| self.time.is_some())
     }
 
     pub fn begin(&mut self, scale: f64, background: u32) {
@@ -97,6 +148,7 @@ impl Canvas {
         self.glyphs.clear();
         self.clips.clear();
         self.groups = 0;
+        self.next = None;
         self.transform = Affine::scale(scale);
         self.background = rgb(background);
     }
@@ -188,7 +240,7 @@ impl Canvas {
 
     /// Draw a rectangle above earlier text. Returns false if it is not covering
     /// any text or needs a scene.
-    fn quad(&mut self, bounds: Rect, radius: f32, stroke: f32, color: u32) -> bool {
+    fn quad(&mut self, bounds: Rect, corner: Corner, stroke: f32, color: u32) -> bool {
         let area = self.device_area(bounds);
         let visible = self.visible(area);
         if self.groups > 0 || visible.is_empty() || !self.layer().covers(visible) {
@@ -200,7 +252,7 @@ impl Canvas {
         let scale = self.scale();
         let item = Item::Quad {
             area,
-            radius: radius * scale,
+            radius: signed(corner) * scale,
             stroke: stroke * scale,
             color: channels(rgb(color)),
             clip,
@@ -212,22 +264,38 @@ impl Canvas {
     }
 
     pub fn rounded_rect(&mut self, bounds: Rect, radius: f32, color: u32) {
-        if self.quad(bounds, radius, 0., color) {
-            return;
-        }
-        let transform = self.transform;
-        self.scene(self.device_area(bounds)).fill(
-            Fill::NonZero,
-            transform,
-            rgb(color),
-            None,
-            &rounded(bounds, radius),
-        );
+        self.fill(bounds, Corner::Round(radius), &Paint::Color(color));
     }
 
     /// Stroke just inside the bounds.
     pub fn outline(&mut self, bounds: Rect, radius: f32, width: f32, color: u32) {
-        if width <= 0. || self.quad(bounds, radius, width, color) {
+        self.stroke(bounds, Corner::Round(radius), width, &Paint::Color(color));
+    }
+
+    /// Fill a box.
+    pub fn fill(&mut self, bounds: Rect, corner: Corner, paint: &Paint) {
+        if invisible(paint)
+            || matches!(paint, Paint::Color(color) if self.quad(bounds, corner, 0., *color))
+        {
+            return;
+        }
+        let transform = self.transform;
+        let (brush, place) = brush(paint, bounds);
+        self.scene(self.device_area(bounds)).fill(
+            Fill::NonZero,
+            transform,
+            &brush,
+            place,
+            &path(bounds, corner),
+        );
+    }
+
+    /// Stroke a box just inside its bounds.
+    pub fn stroke(&mut self, bounds: Rect, corner: Corner, width: f32, paint: &Paint) {
+        if width <= 0.
+            || invisible(paint)
+            || matches!(paint, Paint::Color(color) if self.quad(bounds, corner, width, *color))
+        {
             return;
         }
         let inset = width / 2.;
@@ -238,13 +306,65 @@ impl Canvas {
             height: bounds.height - width,
         };
         let transform = self.transform;
+        let (brush, place) = brush(paint, bounds);
         self.scene(self.device_area(bounds)).stroke(
             &Stroke::new(width.into()),
             transform,
-            rgb(color),
-            None,
-            &rounded(middle, (radius - inset).max(0.)),
+            &brush,
+            place,
+            &path(middle, corner.inset(inset)),
         );
+    }
+
+    /// Fill a circle. A gradient covers the square around it.
+    pub fn circle(&mut self, center: (f32, f32), radius: f32, paint: &Paint) {
+        let bounds = Rect {
+            x: center.0 - radius,
+            y: center.1 - radius,
+            width: radius * 2.,
+            height: radius * 2.,
+        };
+        self.fill(bounds, Corner::Round(radius), paint);
+    }
+
+    /// Stroke a path with round ends. It is written like `d` of an SVG path,
+    /// for example `M4 5 L20 5`. A path with an error is not drawn.
+    pub fn stroke_path(&mut self, path: &str, width: f32, color: u32) {
+        let Some((path, area)) = self.svg(path, width / 2.) else {
+            return;
+        };
+        let stroke = Stroke::new(width.into())
+            .with_caps(Cap::Round)
+            .with_join(Join::Round);
+        let transform = self.transform;
+        self.scene(area)
+            .stroke(&stroke, transform, rgb(color), None, &path);
+    }
+
+    /// Fill a path written like `d` of an SVG path. A path with an error is
+    /// not drawn.
+    pub fn fill_path(&mut self, path: &str, color: u32) {
+        let Some((path, area)) = self.svg(path, 0.) else {
+            return;
+        };
+        let transform = self.transform;
+        self.scene(area)
+            .fill(Fill::NonZero, transform, rgb(color), None, &path);
+    }
+
+    /// A path with the area that it covers with this much around it.
+    fn svg(&self, path: &str, around: f32) -> Option<(BezPath, Area)> {
+        let path = BezPath::from_svg(path)
+            .inspect_err(|error| debug_assert!(false, "cannot read the path `{path}`: {error}"))
+            .ok()?;
+        let bounds = path.bounding_box().inflate(around.into(), around.into());
+        let area = self.device_area(Rect {
+            x: bounds.x0 as f32,
+            y: bounds.y0 as f32,
+            width: bounds.width() as f32,
+            height: bounds.height() as f32,
+        });
+        Some((path, area))
     }
 
     pub fn shape_face(&mut self, value: &str, face: &TextFace) -> Text {
@@ -257,13 +377,19 @@ impl Canvas {
 
     /// Clip a subtree in the same logical coordinate space as its contents.
     pub fn clipped(&mut self, bounds: Rect, radius: f32, draw: impl FnOnce(&mut Self)) {
+        self.clipped_to(bounds, Corner::Round(radius), draw)
+    }
+
+    /// Clip a subtree to a box with any corners.
+    pub fn clipped_to(&mut self, bounds: Rect, corner: Corner, draw: impl FnOnce(&mut Self)) {
         if bounds.width <= 0. || bounds.height <= 0. {
             return;
         }
+        let limit = bounds.width.min(bounds.height) / 2.;
         let clip = OpenClip {
             area: self.device_area(bounds),
-            radius: radius.min(bounds.width.min(bounds.height) / 2.) * self.scale(),
-            shape: rounded(bounds, radius),
+            radius: signed(corner).clamp(-limit, limit) * self.scale(),
+            shape: path(bounds, corner),
             transform: self.transform,
         };
         self.layer()
@@ -299,6 +425,11 @@ impl Canvas {
 
     /// Stretch an image over an area.
     pub fn draw_image(&mut self, image: &Image, area: Rect) {
+        self.draw_faded_image(image, area, 1.)
+    }
+
+    /// Stretch an image over an area with reduced opacity.
+    pub fn draw_faded_image(&mut self, image: &Image, area: Rect, opacity: f32) {
         if area.width <= 0. || area.height <= 0. {
             return;
         }
@@ -313,7 +444,9 @@ impl Canvas {
         // Edges blend with the nearest pixel, not with the opposite side.
         let brush = ImageBrushRef {
             image: level,
-            sampler: ImageSampler::new().with_extend(Extend::Pad),
+            sampler: ImageSampler::new()
+                .with_extend(Extend::Pad)
+                .with_alpha(opacity.clamp(0., 1.)),
         };
         let transform = self.transform * place * fit;
         self.scene(self.device_area(area))
@@ -482,19 +615,108 @@ impl Canvas {
     }
 }
 
-fn channels(color: Color) -> [f32; 3] {
-    let [r, g, b, _] = color.components;
-    [r, g, b]
+fn channels(color: Color) -> [f32; 4] {
+    color.components
 }
 
-fn rounded(bounds: Rect, radius: f32) -> RoundedRect {
-    RoundedRect::new(
-        bounds.x.into(),
-        bounds.y.into(),
-        (bounds.x + bounds.width).into(),
-        (bounds.y + bounds.height).into(),
-        f64::from(radius),
-    )
+/// Size of a corner, negative for a straight cut.
+fn signed(corner: Corner) -> f32 {
+    match corner {
+        Corner::Round(size) => size,
+        Corner::Cut(size) => -size,
+    }
+}
+
+fn invisible(paint: &Paint) -> bool {
+    matches!(paint, Paint::Color(0xff000000..))
+}
+
+/// The outline of a box.
+fn path(bounds: Rect, corner: Corner) -> BezPath {
+    let [left, top] = [bounds.x, bounds.y].map(f64::from);
+    let (right, bottom) = (
+        left + f64::from(bounds.width),
+        top + f64::from(bounds.height),
+    );
+    match corner {
+        // Vello flattens shapes with the same tolerance.
+        Corner::Round(radius) => {
+            RoundedRect::new(left, top, right, bottom, f64::from(radius)).to_path(0.1)
+        }
+        Corner::Cut(size) => {
+            let limit = (right - left).min(bottom - top) / 2.;
+            let cut = f64::from(size).min(limit).max(0.);
+            let mut path = BezPath::new();
+            path.move_to((left + cut, top));
+            for point in [
+                (right - cut, top),
+                (right, top + cut),
+                (right, bottom - cut),
+                (right - cut, bottom),
+                (left + cut, bottom),
+                (left, bottom - cut),
+                (left, top + cut),
+            ] {
+                path.line_to(point);
+            }
+            path.close_path();
+            path
+        }
+    }
+}
+
+/// A brush for a box, and the change of its coordinates.
+fn brush(paint: &Paint, bounds: Rect) -> (Brush, Option<Affine>) {
+    let gradient = match paint {
+        Paint::Color(color) => return (Brush::Solid(rgb(*color)), None),
+        Paint::Gradient(gradient) => gradient,
+    };
+    let (width, height) = (f64::from(bounds.width), f64::from(bounds.height));
+    let place = |(x, y): (f32, f32)| {
+        (
+            f64::from(bounds.x) + width * f64::from(x),
+            f64::from(bounds.y) + height * f64::from(y),
+        )
+    };
+    let stops = stops(gradient);
+    // Distances from a point to the farthest sides.
+    let reach = |(x, y): (f32, f32)| {
+        (
+            width * f64::from(x.max(1. - x)),
+            height * f64::from(y.max(1. - y)),
+        )
+    };
+    let ellipse = |at: (f32, f32), (x, y): (f64, f64)| {
+        let unit = peniko::Gradient::new_radial((0., 0.), 1.).with_stops(&stops[..]);
+        let size = Affine::scale_non_uniform(x.max(1e-3), y.max(1e-3));
+        (unit.into(), Some(Affine::translate(place(at)) * size))
+    };
+    match gradient.shape {
+        GradientShape::Linear(degrees) => {
+            let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
+            // The colors at both ends just reach the corners.
+            let half = (width * sin.abs() + height * cos.abs()) / 2.;
+            let (x, y) = place((0.5, 0.5));
+            let (dx, dy) = (sin * half, -cos * half);
+            let line = peniko::Gradient::new_linear((x - dx, y - dy), (x + dx, y + dy));
+            (line.with_stops(&stops[..]).into(), None)
+        }
+        GradientShape::Radial { at, circle: true } => {
+            let (x, y) = reach(at);
+            ellipse(at, (x.hypot(y), x.hypot(y)))
+        }
+        GradientShape::Radial { at, circle: false } => {
+            let (x, y) = reach(at);
+            let corner = std::f64::consts::SQRT_2;
+            ellipse(at, (x * corner, y * corner))
+        }
+        GradientShape::Circle { at, radius } => ellipse(at, (radius.into(), radius.into())),
+    }
+}
+
+fn stops(gradient: &Gradient) -> Vec<peniko::ColorStop> {
+    let stop = |&(offset, color): &(f32, u32)| peniko::ColorStop::from((offset, rgb(color)));
+    gradient.stops.iter().map(stop).collect()
 }
 
 impl Default for Canvas {
@@ -510,6 +732,8 @@ impl Default for Canvas {
             color_fonts: HashMap::new(),
             background: rgb(0),
             text_rendering: TextRendering::default(),
+            time: None,
+            next: None,
         }
     }
 }

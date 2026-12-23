@@ -12,7 +12,7 @@ const LARGEST: u32 = 4096;
 pub struct Image(Vec<ImageData>);
 
 impl Image {
-    /// Decode a PNG or JPEG file. Slow for photos, so call it off the UI thread.
+    /// Decode a PNG, JPEG or WebP file. Slow for photos, so call it off the UI thread.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let read = || {
             let mut decoder = ImageReader::new(Cursor::new(bytes))

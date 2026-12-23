@@ -32,8 +32,8 @@ impl Rect {
     }
 }
 
-/// Colors are packed as 0xRRGGBB.
+/// Colors are packed as 0xTTRRGGBB, where TT is the transparency.
 fn rgb(value: u32) -> Color {
-    let [_, r, g, b] = value.to_be_bytes();
-    Color::from_rgb8(r, g, b)
+    let [transparency, r, g, b] = value.to_be_bytes();
+    Color::from_rgba8(r, g, b, 255 - transparency)
 }

@@ -8,7 +8,7 @@ pub(super) struct Label {
     align: Alignment,
     /// Alignment the stored layout was last broken with.
     broken_align: Alignment,
-    color: u32,
+    pub color: u32,
     shaped: Option<Text>,
     width: Option<f32>,
     allocated_width: Option<f32>,
@@ -81,13 +81,13 @@ impl Label {
         }
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, area: Rect, color: Option<u32>) {
+    pub fn draw(&self, canvas: &mut Canvas, area: Rect, color: u32) {
         if let Some(text) = &self.shaped {
             canvas.draw_text(
                 text,
                 area.x,
                 area.y + ((area.height - text.height()) / 2.).max(0.),
-                color.unwrap_or(self.color),
+                color,
             );
         }
     }
