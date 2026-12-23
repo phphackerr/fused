@@ -11,7 +11,7 @@ mod text;
 
 pub use canvas::Canvas;
 pub use editor::{Edit, Editor, Motion};
-pub use gpu::{RenderError, Renderer};
+pub use gpu::{RenderError, Renderer, snapshot};
 pub use image::Image;
 pub use parley::{Alignment, LineHeight};
 pub use rendering::{TextBlending, TextRendering, TextSmoothing};

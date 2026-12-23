@@ -16,65 +16,11 @@ const SUBPIXEL: TextRendering = TextRendering {
 
 /// Pixels of a drawing, or `None` on a computer without a suitable GPU.
 fn pixels(options: TextRendering, draw: impl FnOnce(&mut Canvas)) -> Option<Pixels> {
-    let mut context = RenderContext::new();
-    let id = pollster::block_on(context.device(None))?;
-    let (device, queue) = (&context.devices[id].device, &context.devices[id].queue);
-    let texture = |usage| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: WIDTH,
-                height: HEIGHT,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage,
-            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-        })
-    };
-    use wgpu::TextureUsages as Usage;
-    let shapes = texture(Usage::STORAGE_BINDING | Usage::TEXTURE_BINDING);
-    let output = texture(Usage::RENDER_ATTACHMENT | Usage::COPY_SRC);
     let mut canvas = Canvas::default();
     canvas.begin(1., 0);
     canvas.set_text_rendering(options);
     draw(&mut canvas);
-    let mut painter = Painter::new(device, output.format()).unwrap();
-    let target = Target {
-        shapes: &shapes.create_view(&Default::default()),
-        output: &output.create_view(&Default::default()),
-        linear: Some(&linear_view(&output)),
-        width: WIDTH,
-        height: HEIGHT,
-    };
-    painter.paint(device, queue, &canvas, target).unwrap();
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: u64::from(WIDTH * HEIGHT * 4),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        output.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                // A multiple of 256, as wgpu requires.
-                bytes_per_row: Some(WIDTH * 4),
-                rows_per_image: None,
-            },
-        },
-        output.size(),
-    );
-    queue.submit([encoder.finish()]);
-    buffer.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let data = buffer.get_mapped_range(..).unwrap().to_vec();
+    let data = snapshot(&canvas, WIDTH, HEIGHT).unwrap()?;
     Some(Pixels {
         data,
         layers: canvas.layers().len(),

@@ -164,6 +164,38 @@ pub fn show_window() {
     command(Command::Show)
 }
 
+/// Lay out and draw an application without a window, for example in a test.
+/// Returns RGBA pixels of the whole picture, or `None` without a suitable GPU.
+/// `size` is in logical pixels, so the picture is `scale` times larger.
+pub fn snapshot(
+    app: &mut impl Application,
+    size: (u32, u32),
+    scale: f64,
+) -> Result<Option<Snapshot>, WindowError> {
+    app.layout((size.0 as f32, size.1 as f32))?;
+    app.prepare()?;
+    let mut canvas = Canvas::default();
+    canvas.begin(scale, app.background());
+    canvas.set_text_rendering(app.text_rendering());
+    app.draw(&mut canvas);
+    let pixels = |side: u32| (f64::from(side) * scale).round().max(1.) as u32;
+    let (width, height) = (pixels(size.0), pixels(size.1));
+    let pixels = fused_renderer::snapshot(&canvas, width, height)?;
+    Ok(pixels.map(|pixels| Snapshot {
+        width,
+        height,
+        pixels,
+    }))
+}
+
+/// A picture made by [`snapshot`].
+pub struct Snapshot {
+    pub width: u32,
+    pub height: u32,
+    /// Four bytes for each pixel, row by row from the top.
+    pub pixels: Vec<u8>,
+}
+
 struct Host<A> {
     app: A,
     options: WindowOptions,

@@ -3,6 +3,7 @@ use crate::{
     glyph::Smoothing,
     overlay::{Overlay, Settings},
 };
+use std::sync::{Mutex, PoisonError};
 use vello::{
     AaConfig, RenderParams,
     peniko::Color,
@@ -190,6 +191,78 @@ impl Painter {
         }
         Ok(())
     }
+}
+
+/// Draw a finished canvas without a window. Returns its RGBA pixels row by
+/// row, or `None` on a computer without a suitable GPU.
+pub fn snapshot(canvas: &Canvas, width: u32, height: u32) -> Result<Option<Vec<u8>>, RenderError> {
+    // Some drivers hang when several threads open the GPU at the same time.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut context = RenderContext::new();
+    let Some(id) = pollster::block_on(context.device(None)) else {
+        return Ok(None);
+    };
+    let (device, queue) = (&context.devices[id].device, &context.devices[id].queue);
+    let texture = |usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage,
+            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        })
+    };
+    use wgpu::TextureUsages as Usage;
+    let shapes = texture(Usage::STORAGE_BINDING | Usage::TEXTURE_BINDING);
+    let output = texture(Usage::RENDER_ATTACHMENT | Usage::COPY_SRC);
+    let target = Target {
+        shapes: &shapes.create_view(&Default::default()),
+        output: &output.create_view(&Default::default()),
+        linear: Some(&linear_view(&output)),
+        width,
+        height,
+    };
+    Painter::new(device, output.format())?.paint(device, queue, canvas, target)?;
+    let row = width * 4;
+    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(padded) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        output.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: None,
+            },
+        },
+        output.size(),
+    );
+    queue.submit([encoder.finish()]);
+    buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+    if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
+        return Ok(None);
+    }
+    Ok(buffer.get_mapped_range(..).ok().map(|data| {
+        data.chunks(padded as usize)
+            .flat_map(|line| &line[..row as usize])
+            .copied()
+            .collect()
+    }))
 }
 
 #[cfg(test)]

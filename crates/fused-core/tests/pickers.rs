@@ -248,3 +248,26 @@ fn button_text_changes_without_losing_the_button() {
     click(&mut ui, point);
     assert_eq!(clicks.get(), 1);
 }
+
+#[test]
+fn a_snapshot_shows_the_open_list_over_the_window() {
+    let (options, index) = (names(3), Signal::new(0));
+    let mut ui = mount([list(&options, &index)]);
+    let point = center(&ui, 0);
+    click(&mut ui, point);
+    let area = ui.open_list().unwrap();
+    let Some(picture) = fused_core::snapshot(&mut ui, (400, 300), 2.).unwrap() else {
+        return;
+    };
+    assert_eq!((picture.width, picture.height), (800, 600));
+    assert_eq!(picture.pixels.len(), 800 * 600 * 4);
+    let at = |x: f32, y: f32| {
+        let i = ((y * 2.) as usize * 800 + (x * 2.) as usize) * 4;
+        &picture.pixels[i..i + 3]
+    };
+    assert_eq!(at(2., 2.), [0, 0, 0]);
+    // The first row is highlighted and the last is not.
+    let right = area.x + area.width - 8.;
+    assert_eq!(at(right, area.y + 10.), [0x3b, 0x82, 0xf6]);
+    assert_eq!(at(right, area.y + area.height - 8.), [255, 255, 255]);
+}

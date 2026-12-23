@@ -18,8 +18,8 @@ pub use keyboard::{ImeEvent, Key, KeyEvent, Modifiers};
 pub use layout::centered_column;
 pub use task::{Task, spawn};
 pub use window::{
-    Application, Cursor, WindowError, WindowOptions, close_window, hide_window, run, run_with,
-    show_window,
+    Application, Cursor, Snapshot, WindowError, WindowOptions, close_window, hide_window, run,
+    run_with, show_window, snapshot,
 };
 mod tree;
 pub use fused_renderer::{TextFace, Typesetter};

@@ -175,7 +175,7 @@ In both elements, edits write to the bound signal immediately, and any other wri
 
 `run_with` takes `WindowOptions` with an icon, a minimum size, and a dark or light title bar. A handler can call `close_window()`, `hide_window()`, and `show_window()`. A hidden application keeps running and receives the results of `spawn`, so it can wait for another program and come back. Calling `hide_window()` in `init` opens the window hidden.
 
-The window host converts winit events into `KeyEvent` and `ImeEvent`, so tests drive the same `Application::key` and `Application::ime` methods. `Ui::with_clipboard` replaces the system clipboard. While an input has focus, `Application::next_frame` schedules a redraw for the blinking caret. Otherwise the event loop sleeps until the next event.
+The window host converts winit events into `KeyEvent` and `ImeEvent`, so tests drive the same `Application::key` and `Application::ime` methods. `Ui::with_clipboard` replaces the system clipboard. `snapshot(&mut app, size, scale)` draws an application without a window and returns the pixels. While an input has focus, `Application::next_frame` schedules a redraw for the blinking caret. Otherwise the event loop sleeps until the next event.
 
 ### Input for embedded widgets
 
